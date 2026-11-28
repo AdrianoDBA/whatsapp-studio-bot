@@ -38,6 +38,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { generateText, type ModelMessage, type StopCondition, stepCountIs, type ToolSet } from "ai";
 import { calcCostMicrosById, extractProviderCostMicros } from "@/lib/ai/cost";
 import { isAiConfigError } from "@/lib/ai/errors";
+import { withGeminiFreeFallback } from "@/lib/ai/rate-limit-guard";
 import { resolveModel } from "@/lib/ai/resolve";
 import type { ResolvedModel } from "@/lib/ai/types";
 import { createOrgScopedKnowledge } from "@/lib/knowledge/search";
@@ -700,35 +701,50 @@ export async function runAgent(params: RunAgentParams): Promise<AgentRunOutcome>
     let todoPassoTeveCustoDoProvedor = true;
     const ferramentasUsadas = new Set<string>();
 
-    const resultado = await generateText({
-      model: p.model.model,
-      system: p.system,
-      messages: p.messages,
-      tools: p.tools,
-      // O número de passos E o teto de gasto por execução, no mesmo lugar —
-      // ver `montarParadas`.
-      stopWhen: montarParadas(p),
-      // Anti-jailbreak: nem quem chama a função consegue enfiar uma instrução
-      // de sistema no meio das mensagens.
-      allowSystemInMessages: false,
-      temperature: agent.temperature,
-      maxOutputTokens: agent.max_output_tokens,
-      abortSignal: p.signal,
-      timeout: { totalMs: p.timeoutMs },
-      experimental_onStepStart: () => {
-        p.recorder.markModelStepStart();
-      },
-      onStepFinish: async (step) => {
-        passosVistos += 1;
-        for (const chamada of step.toolCalls) ferramentasUsadas.add(chamada.toolName);
+    const {
+      result: resultado,
+      usedModelId,
+      fallbackWarning,
+    } = await withGeminiFreeFallback({
+      initialModel: p.model,
+      organizationId: params.organization.id,
+      supabase: params.supabase,
+      signal: p.signal,
+      execute: (activeModel) =>
+        generateText({
+          model: activeModel.model,
+          system: p.system,
+          messages: p.messages,
+          tools: p.tools,
+          // O número de passos E o teto de gasto por execução, no mesmo lugar —
+          // ver `montarParadas`.
+          stopWhen: montarParadas(p),
+          // Anti-jailbreak: nem quem chama a função consegue enfiar uma instrução
+          // de sistema no meio das mensagens.
+          allowSystemInMessages: false,
+          temperature: agent.temperature,
+          maxOutputTokens: agent.max_output_tokens,
+          abortSignal: p.signal,
+          timeout: { totalMs: p.timeoutMs },
+          experimental_onStepStart: () => {
+            p.recorder.markModelStepStart();
+          },
+          onStepFinish: async (step) => {
+            passosVistos += 1;
+            for (const chamada of step.toolCalls) ferramentasUsadas.add(chamada.toolName);
 
-        const custo = extractProviderCostMicros(step.usage);
-        if (custo === null) todoPassoTeveCustoDoProvedor = false;
-        else custoDosPassos += custo;
+            const custo = extractProviderCostMicros(step.usage);
+            if (custo === null) todoPassoTeveCustoDoProvedor = false;
+            else custoDosPassos += custo;
 
-        await p.recorder.recordModelStep(step);
-      },
+            await p.recorder.recordModelStep(step);
+          },
+        }),
     });
+
+    if (fallbackWarning) {
+      warnings.push(fallbackWarning);
+    }
 
     // -------------------------------------------------------------------
     // 7. Tokens, custo e fechamento
@@ -736,7 +752,7 @@ export async function runAgent(params: RunAgentParams): Promise<AgentRunOutcome>
     const tokensInput = Math.max(0, Math.trunc(resultado.totalUsage.inputTokens ?? 0));
     const tokensOutput = Math.max(0, Math.trunc(resultado.totalUsage.outputTokens ?? 0));
 
-    const daTabela = calcCostMicrosById(agent.model, {
+    const daTabela = calcCostMicrosById(usedModelId, {
       input: resultado.totalUsage.inputTokens,
       output: resultado.totalUsage.outputTokens,
     });

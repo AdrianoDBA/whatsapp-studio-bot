@@ -17,11 +17,21 @@ export type { CredentialProviderInfo } from "./types";
 
 export const CREDENTIAL_PROVIDERS: readonly CredentialProviderInfo[] = [
   {
+    id: "google",
+    label: "Google (Gemini — Padrão Gratuito)",
+    description:
+      "Chave gratuita do Google AI Studio (não exige cartão de crédito). Recomendado como padrão: basta gerar a chave em 1 clique e colar aqui.",
+    helpUrl: "https://aistudio.google.com/apikey",
+    keyHint: "Começa com AIza ou AQ.",
+    keyPrefix: "AIza",
+    hasSenderField: false,
+    isAiProvider: true,
+  },
+  {
     id: "openrouter",
     label: "OpenRouter",
     description:
-      "Uma chave só pra usar os modelos de várias empresas (Google, OpenAI, Anthropic e outras). " +
-      "É o caminho mais fácil pra começar: você põe crédito num lugar só.",
+      "Uma chave só pra usar modelos pagos de várias empresas (Google, OpenAI, Anthropic, DeepSeek). Útil quando quiser atualizar para modelos premium.",
     helpUrl: "https://openrouter.ai/settings/keys",
     keyHint: "Começa com sk-or-",
     keyPrefix: "sk-or-",
@@ -49,18 +59,6 @@ export const CREDENTIAL_PROVIDERS: readonly CredentialProviderInfo[] = [
     helpUrl: "https://platform.openai.com/api-keys",
     keyHint: "Começa com sk-",
     keyPrefix: "sk-",
-    hasSenderField: false,
-    isAiProvider: true,
-  },
-  {
-    id: "google",
-    label: "Google (Gemini)",
-    description:
-      "Chave direto com o Google, a empresa do Gemini. Pegue no Google AI Studio — " +
-      "tem uma faixa gratuita generosa pra testar.",
-    helpUrl: "https://aistudio.google.com/apikey",
-    keyHint: "Começa com AIza ou AQ.",
-    keyPrefix: "AIza",
     hasSenderField: false,
     isAiProvider: true,
   },

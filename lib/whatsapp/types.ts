@@ -15,6 +15,9 @@ export type WhatsAppInstance = {
   cloud_access_token: string | null;
   connected_at: string | null;
   last_seen_at: string | null;
+  owner_notify_phone?: string | null;
+  notify_handoff?: boolean;
+  notify_daily_summary?: boolean;
   created_at: string;
   updated_at: string;
 };

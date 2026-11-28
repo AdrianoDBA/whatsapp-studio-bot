@@ -1,4 +1,4 @@
-import { AlertTriangleIcon, ArrowLeftIcon, MessageSquareIcon, PlayIcon, WrenchIcon } from "lucide-react";
+import { ArrowLeftIcon, MessageSquareIcon, PlayIcon, WrenchIcon } from "lucide-react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Badge } from "@/components/ui/badge";
@@ -13,6 +13,7 @@ import { requireOrgMember } from "@/lib/auth/guards";
 import { formatPricePerMTok, formatTokens } from "@/lib/format";
 import { getProviderInfo } from "@/lib/secrets/providers";
 import { createClient } from "@/lib/supabase/server";
+import { ModelSelector } from "./model-selector";
 import { SecretaryCustomizer } from "./secretary-customizer";
 
 type Props = { params: Promise<{ orgSlug: string; slug: string }> };
@@ -36,8 +37,15 @@ export default async function AgentEditorPage({ params }: Props) {
   const provedor = ficha ? getProviderInfo(ficha.provider) : null;
 
   const supabase = await createClient();
-  const comChave = await listConfiguredAiProviders(org.id, supabase);
-  const temChaveDoModelo = ficha ? comChave.includes(ficha.provider) : false;
+  const [comChave, { data: serviceItems }] = await Promise.all([
+    listConfiguredAiProviders(org.id, supabase),
+    supabase
+      .from("service_items")
+      .select("*")
+      .eq("organization_id", org.id)
+      .order("is_addon", { ascending: true })
+      .order("name", { ascending: true }),
+  ]);
 
   const catalogo = getToolCatalog();
   const ferramentas = agent.tools.map((id) => ({
@@ -110,6 +118,7 @@ export default async function AgentEditorPage({ params }: Props) {
         agentId={agent.id}
         initialPrompt={agent.system_prompt}
         initialConfig={(agent.config as any) ?? null}
+        initialServices={serviceItems ?? []}
         podeEditar={podeEditar}
       />
 
@@ -124,33 +133,31 @@ export default async function AgentEditorPage({ params }: Props) {
           </div>
         </CardHeader>
         <CardContent className="space-y-6 p-6">
-          <div className="space-y-1.5">
-            <p className="font-medium text-xs">Modelo de Linguagem (IA)</p>
-            <div className="rounded-lg border border-border/60 p-3 bg-muted/10">
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="font-medium text-xs">Modelo de Linguagem (IA)</p>
               <div className="flex flex-wrap items-center gap-2">
-                <span className="font-medium text-sm">{ficha ? ficha.label : agent.model}</span>
+                <span className="font-medium text-xs text-primary">
+                  Atual: {ficha ? ficha.label : agent.model}
+                </span>
                 {provedor && <span className="label-mono text-[10px]">{provedor.label}</span>}
               </div>
-              {ficha && (
-                <p className="mt-1 font-mono text-[11px] text-muted-foreground">
-                  Entrada {formatPricePerMTok(ficha.inputMicrosPerMillion)} · Saída{" "}
-                  {formatPricePerMTok(ficha.outputMicrosPerMillion)} · Janela de contexto{" "}
-                  {formatTokens(ficha.contextWindow)} tokens
-                </p>
-              )}
-              {!temChaveDoModelo && (
-                <p className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-                  <AlertTriangleIcon className="h-3 w-3 text-chart-3" />
-                  Sem chave configurada para o provedor neste workspace — o agente não rodará até alguém cadastrar uma.
-                  <Link
-                    href={`/app/${orgSlug}/settings/integracoes`}
-                    className="text-primary underline-offset-2 hover:underline ml-1"
-                  >
-                    Cadastrar chave agora
-                  </Link>
-                </p>
-              )}
             </div>
+            {ficha && (
+              <p className="font-mono text-[11px] text-muted-foreground">
+                {ficha.freeTier
+                  ? ficha.freeTierNote || "Faixa gratuita oficial do Google AI Studio"
+                  : `Entrada ${formatPricePerMTok(ficha.inputMicrosPerMillion)} · Saída ${formatPricePerMTok(ficha.outputMicrosPerMillion)}`}{" "}
+                · Janela de contexto {formatTokens(ficha.contextWindow)} tokens
+              </p>
+            )}
+            <ModelSelector
+              orgSlug={orgSlug}
+              agentId={agent.id}
+              currentModelId={agent.model}
+              configuredProviders={comChave}
+              podeEditar={podeEditar}
+            />
           </div>
 
           <div className="space-y-1.5">

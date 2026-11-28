@@ -11,14 +11,24 @@
 
 import { atendimentoAgente } from "@/lib/agents/atendimento";
 import type { AgentBlueprint } from "@/lib/agents/blueprint";
+import { DEFAULT_EMBEDDING_MODEL_ID } from "@/lib/ai/embeddings";
 import type { ScheduleBlueprint, WebhookBlueprint } from "@/lib/automation/blueprint";
 import type { KnowledgeBaseBlueprint } from "@/lib/knowledge/blueprint";
 
 /** Os agentes deste produto. */
 export const AGENTES: readonly AgentBlueprint[] = [atendimentoAgente];
 
+/** Base de conhecimento padrão (RAG 100% local PT-BR) */
+export const baseConhecimentoEmpresa: KnowledgeBaseBlueprint = {
+  slug: "base-empresa",
+  name: "Base de Conhecimento da Empresa",
+  description:
+    "Documentos, PDFs, catálogos de produtos, manuais e regras oficiais consultados pela secretária virtual.",
+  embeddingModel: DEFAULT_EMBEDDING_MODEL_ID,
+};
+
 /** As bases de conhecimento deste produto. */
-export const BASES: readonly KnowledgeBaseBlueprint[] = [];
+export const BASES: readonly KnowledgeBaseBlueprint[] = [baseConhecimentoEmpresa];
 
 /** Automação diária de fechamento e resumo de atendimentos */
 export const resumoDiarioAtendimento: ScheduleBlueprint = {
@@ -32,7 +42,7 @@ export const resumoDiarioAtendimento: ScheduleBlueprint = {
   input: {
     instrucao: "Gere um resumo executivo dos atendimentos do dia no WhatsApp da empresa, com perguntas frequentes e solicitações pendentes.",
   },
-  entrega: { tipo: "nenhuma" },
+  entrega: { tipo: "whatsapp_dono" },
 };
 
 /** Os agendamentos. Nascem em modo ensaio e podem ser ligados pelo painel de automações. */

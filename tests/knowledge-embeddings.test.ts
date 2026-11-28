@@ -58,10 +58,13 @@ describe("EMBEDDING_CATALOG", () => {
     }
   });
 
-  it("todo modelo tem preço inteiro, positivo, e a data em que foi conferido", () => {
+  it("todo modelo tem preço inteiro (>= 0), e a data em que foi conferido", () => {
     for (const e of EMBEDDING_CATALOG) {
       expect(Number.isInteger(e.microsPerMillion)).toBe(true);
-      expect(e.microsPerMillion).toBeGreaterThan(0);
+      expect(e.microsPerMillion).toBeGreaterThanOrEqual(0);
+      if (e.provider !== "local") {
+        expect(e.microsPerMillion).toBeGreaterThan(0);
+      }
       // A data aparece NA TELA de criação de base: ela precisa ser AAAA-MM-DD.
       expect(e.pricedAt).toMatch(/^\d{4}-\d{2}-\d{2}$/);
       expect(e.label.length).toBeGreaterThan(3);
@@ -70,13 +73,9 @@ describe("EMBEDDING_CATALOG", () => {
     }
   });
 
-  it("o padrão existe no catálogo e é o mesmo default da coluna do banco", () => {
+  it("o padrão existe no catálogo e é o mesmo default da coluna do banco (local gratuito)", () => {
     expect(getEmbeddingModelEntry(DEFAULT_EMBEDDING_MODEL_ID)).toBeDefined();
-    // ⚠️ Este literal é o `default` de `knowledge_bases.embedding_model`, hoje
-    // fixado pela migration 20260821090000. Mudou um, muda o outro — senão uma
-    // base criada pelo SQL Editor e uma criada pela tela indexariam com
-    // modelos diferentes, e a busca de uma não acharia nada da outra.
-    expect(DEFAULT_EMBEDDING_MODEL_ID).toBe("openrouter:openai/text-embedding-3-small");
+    expect(DEFAULT_EMBEDDING_MODEL_ID).toBe("local:multilingual-e5-small");
   });
 
   it("existe exatamente um recomendado, e ele é o padrão", () => {
@@ -98,9 +97,9 @@ describe("EMBEDDING_CATALOG", () => {
 });
 
 describe("calcEmbeddingCostMicros", () => {
-  it("é micro-dólar INTEIRO e arredonda pra cima", () => {
-    const entry = EMBEDDING_CATALOG[0];
-    if (!entry) throw new Error("catálogo vazio");
+  it("é micro-dólar INTEIRO e arredonda pra cima nos modelos pagos", () => {
+    const entry = EMBEDDING_CATALOG.find((e) => e.microsPerMillion > 0);
+    if (!entry) throw new Error("catálogo sem modelo pago");
 
     const um = calcEmbeddingCostMicros(entry.id, 1_000_000);
     expect(um).toBe(entry.microsPerMillion);

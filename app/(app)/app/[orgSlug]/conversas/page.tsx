@@ -1,0 +1,43 @@
+import { requireOrgMember } from "@/lib/auth/guards";
+import { createClient } from "@/lib/supabase/server";
+import { ConversasClient } from "./conversas-client";
+
+type Props = { params: Promise<{ orgSlug: string }> };
+
+export const metadata = { title: "Conversas do WhatsApp" };
+
+export default async function ConversasPage({ params }: Props) {
+  const { orgSlug } = await params;
+  const { org } = await requireOrgMember({ orgSlug });
+
+  const supabase = await createClient();
+
+  const { data: conversations } = await supabase
+    .from("whatsapp_conversations")
+    .select("*")
+    .eq("organization_id", org.id)
+    .order("last_message_at", { ascending: false })
+    .limit(100);
+
+  const firstId = conversations?.[0]?.id ?? null;
+  const { data: initialMessages } = firstId
+    ? await supabase
+        .from("whatsapp_messages")
+        .select("*")
+        .eq("organization_id", org.id)
+        .in(
+          "conversation_id",
+          (conversations ?? []).slice(0, 30).map((c) => c.id),
+        )
+        .order("created_at", { ascending: true })
+        .limit(500)
+    : { data: [] };
+
+  return (
+    <ConversasClient
+      orgSlug={orgSlug}
+      initialConversations={conversations ?? []}
+      initialMessages={initialMessages ?? []}
+    />
+  );
+}

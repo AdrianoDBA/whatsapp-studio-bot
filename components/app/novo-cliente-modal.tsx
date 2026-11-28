@@ -168,7 +168,10 @@ export function NovoClienteModal({ trigger, variant = "button" }: Props) {
               <span>Novo Cliente</span>
             </Button>
           ) : variant === "dropdown" ? (
-            <button className="flex w-full items-center gap-2 text-sm text-foreground hover:text-primary transition-colors cursor-pointer py-1.5 px-2">
+            <button
+              type="button"
+              className="flex w-full items-center gap-2 text-sm text-foreground hover:text-primary transition-colors cursor-pointer py-1.5 px-2"
+            >
               <UserPlusIcon className="h-4 w-4 text-primary" />
               <span>Novo Cliente (Link VIP)</span>
             </button>

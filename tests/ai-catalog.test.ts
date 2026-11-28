@@ -17,8 +17,8 @@ function precoSomado(m: { inputMicrosPerMillion: number; outputMicrosPerMillion:
 }
 
 describe("MODEL_CATALOG — integridade de cada linha", () => {
-  test("tem os 15 modelos conferidos no contrato", () => {
-    expect(MODEL_CATALOG).toHaveLength(15);
+  test("tem os 17 modelos do catálogo (15 originais + 2 Gemini gratuitos)", () => {
+    expect(MODEL_CATALOG).toHaveLength(17);
   });
 
   test("nenhum id repetido", () => {
@@ -175,16 +175,18 @@ describe("listModels / listModelsByProvider", () => {
 });
 
 describe("DEFAULT_MODEL_ID e pickDefaultModelId", () => {
-  test("o padrão de todo agente novo existe no catálogo e é recomendado", () => {
+  test("o padrão de todo agente novo existe no catálogo e é Gemini gratuito", () => {
     const entry = getModel(DEFAULT_MODEL_ID);
     expect(entry).not.toBeNull();
     expect(entry?.recommended).toBe(true);
-    expect(DEFAULT_MODEL_ID).toBe("openrouter:google/gemini-3.7-flash");
+    expect(entry?.freeTier).toBe(true);
+    expect(DEFAULT_MODEL_ID).toBe("google:gemini-2.5-flash");
   });
 
   test.each([
-    [["openrouter", "anthropic", "openai", "google"], "openrouter:google/gemini-3.7-flash"],
-    [["anthropic", "google", "openai"], "google:gemini-3.7-flash"],
+    [["openrouter", "anthropic", "openai", "google"], "google:gemini-2.5-flash"],
+    [["openrouter", "anthropic", "openai"], "openrouter:google/gemini-3.7-flash"],
+    [["anthropic", "google", "openai"], "google:gemini-2.5-flash"],
     [["anthropic", "openai"], "openai:gpt-5.6-luna"],
     [["anthropic"], "anthropic:claude-haiku-4-5"],
   ])("com %j escolhe %s", (provedores, esperado) => {

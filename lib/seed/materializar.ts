@@ -166,10 +166,16 @@ export function recursoDosAgentes(
       "tools",
       "status",
     ],
+    colunasSoDeLeitura: ["config"],
     colunasDoBanco: ["organization_id", "created_by", "slug"],
     colunasDaPessoa: [],
     apelido: (bp) => bp.slug,
     paraInserir: (bp) => blueprintToInsert(bp, organizationId, ownerId),
+    // Preserva personalizações feitas pelo usuário na interface (secretária ou troca de modelo)
+    vaiSerRecusado: (atual) => {
+      const cfg = atual.config as Record<string, unknown> | null | undefined;
+      return Boolean(cfg && (cfg.assistantName || cfg.customModel || cfg.customized));
+    },
   };
 }
 

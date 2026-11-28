@@ -1,5 +1,14 @@
-import { ActivityIcon, BookOpenIcon, BotIcon, DollarSignIcon } from "lucide-react";
+import {
+  ActivityIcon,
+  BookOpenIcon,
+  BotIcon,
+  CalendarIcon,
+  DollarSignIcon,
+  MessageSquareIcon,
+  SparklesIcon,
+} from "lucide-react";
 import Link from "next/link";
+import { SystemHealthCard } from "@/components/app/system-health-card";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { isPlatformAdmin, requireOrgMember } from "@/lib/auth/guards";
@@ -47,18 +56,36 @@ export default async function DashboardPage({ params }: Props) {
   const ehDonoDaPlataforma = await isPlatformAdmin(user.id);
 
   const supabase = await createClient();
-  const [{ data: profile }, dados, whatsappInstance, { data: agentAtendimento }] =
-    await Promise.all([
-      supabase.from("profiles").select("full_name").eq("id", user.id).maybeSingle(),
-      getDadosDoInicio({ orgId: org.id, orgSlug, administra, ehDonoDaPlataforma }),
-      getWhatsAppInstance(org.id),
-      supabase
-        .from("agents")
-        .select("id, name, slug, config")
-        .eq("organization_id", org.id)
-        .eq("slug", "atendimento")
-        .maybeSingle(),
-    ]);
+  const [
+    { data: profile },
+    dados,
+    whatsappInstance,
+    { data: agentAtendimento },
+    { data: dailyRequests },
+    { count: pendingHandoffs },
+    { count: activeAppointments },
+  ] = await Promise.all([
+    supabase.from("profiles").select("full_name").eq("id", user.id).maybeSingle(),
+    getDadosDoInicio({ orgId: org.id, orgSlug, administra, ehDonoDaPlataforma }),
+    getWhatsAppInstance(org.id),
+    supabase
+      .from("agents")
+      .select("id, name, slug, config")
+      .eq("organization_id", org.id)
+      .eq("slug", "atendimento")
+      .maybeSingle(),
+    supabase.rpc("get_daily_ai_requests", { _organization_id: org.id }),
+    supabase
+      .from("whatsapp_conversations")
+      .select("id", { count: "exact", head: true })
+      .eq("organization_id", org.id)
+      .eq("handoff_status", "requested"),
+    supabase
+      .from("appointments")
+      .select("id", { count: "exact", head: true })
+      .eq("organization_id", org.id)
+      .in("status", ["confirmed", "pending"]),
+  ]);
   const displayName = profile?.full_name ?? user.email ?? "";
 
   const base = `/app/${orgSlug}`;
@@ -86,6 +113,9 @@ export default async function DashboardPage({ params }: Props) {
         </div>
       </div>
 
+      {/* Monitor de Saúde do Sistema Local */}
+      <SystemHealthCard orgSlug={orgSlug} />
+
       {/* Guia de Ativação do Cliente (Onboarding em 2 passos: WhatsApp + Secretária) */}
       <GuiaAtivacaoCliente
         orgSlug={orgSlug}
@@ -97,7 +127,7 @@ export default async function DashboardPage({ params }: Props) {
       {/* O que falta configurar — some sozinho quando não falta nada. */}
       {temPendencia(dados.passos) && <ProximosPassos passos={dados.passos} />}
 
-      {/* Os quatro números */}
+      {/* Os números principais */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <KpiCard
           label="execuções · 7 dias"
@@ -113,16 +143,42 @@ export default async function DashboardPage({ params }: Props) {
         />
 
         <KpiCard
+          label="cota gratuita hoje"
+          value={`${(dailyRequests ?? 0).toLocaleString("pt-BR")} / 1.000`}
+          rodape="requisições Gemini hoje (grátis)"
+          icon={SparklesIcon}
+          href={administra ? `${base}/settings/limites` : null}
+        />
+
+        <KpiCard
+          label="transbordo humano"
+          value={(pendingHandoffs ?? 0).toLocaleString("pt-BR")}
+          rodape={
+            (pendingHandoffs ?? 0) > 0
+              ? "clientes aguardando atendente"
+              : "nenhum atendimento pendente"
+          }
+          tom={(pendingHandoffs ?? 0) > 0 ? "alerta" : "normal"}
+          icon={MessageSquareIcon}
+          href={`${base}/conversas`}
+        />
+
+        <KpiCard
+          label="reservas na agenda"
+          value={(activeAppointments ?? 0).toLocaleString("pt-BR")}
+          rodape="confirmadas ou pendentes"
+          icon={CalendarIcon}
+          href={`${base}/agenda`}
+        />
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-3">
+        <KpiCard
           label="gasto do mês"
-          // 2 casas aqui de propósito: é escala de MÊS. As 4 casas de
-          // `formatUsdFromMicros` ficam na lista de execuções e no gráfico,
-          // que são escala de execução e de dia.
           value={dados.budget ? formatTetoUsd(dados.budget.monthSpentMicros) : "—"}
           rodape={rodapeDoGasto(dados.budget)}
           tom={dados.budget?.overBudget ? "alerta" : "normal"}
           icon={DollarSignIcon}
-          // Membro comum não entra em Limites; sem link, o cartão continua
-          // informando e não vira porta fechada.
           href={administra ? `${base}/settings/limites` : null}
         />
 
@@ -139,9 +195,9 @@ export default async function DashboardPage({ params }: Props) {
         />
 
         <KpiCard
-          label="trechos indexados"
+          label="trechos indexados (rag)"
           value={dados.trechosIndexados.toLocaleString("pt-BR")}
-          rodape={dados.trechosIndexados > 0 ? "o que o agente pode consultar" : null}
+          rodape={dados.trechosIndexados > 0 ? "busca local ativa no PC" : "suba seus PDFs na aba Conhecimento"}
           icon={BookOpenIcon}
           href={`${base}/conhecimento`}
         />

@@ -187,6 +187,9 @@ export function AgendamentosPanel({
  * botão que não existe — então sai como o que de fato é.
  */
 function paraOndeVaiOResultado(entrega: Entrega): string {
+  if (entrega.tipo === "whatsapp_dono") {
+    return "resultado: enviado no WhatsApp do responsável pela empresa";
+  }
   if (entrega.tipo === "email") {
     return `resultado por email para: ${entrega.para.join(", ")}`;
   }

@@ -118,6 +118,24 @@ function criarAcessos(supabase: SupabaseClient<Database>, organizationId: string
         supabase.from("agents").update(patch).eq("organization_id", organizationId),
       delete: () => supabase.from("agents").delete().eq("organization_id", organizationId),
     },
+    appointments: {
+      select: () => supabase.from("appointments").select("*").eq("organization_id", organizationId),
+      insert: (values: Omit<TablesInsert<"appointments">, "organization_id">) =>
+        supabase.from("appointments").insert({ ...values, organization_id: organizationId }),
+      update: (patch: Omit<TablesUpdate<"appointments">, "organization_id">) =>
+        supabase.from("appointments").update(patch).eq("organization_id", organizationId),
+      delete: () => supabase.from("appointments").delete().eq("organization_id", organizationId),
+    },
+    availability_rules: {
+      select: () =>
+        supabase.from("availability_rules").select("*").eq("organization_id", organizationId),
+      insert: (values: Omit<TablesInsert<"availability_rules">, "organization_id">) =>
+        supabase.from("availability_rules").insert({ ...values, organization_id: organizationId }),
+      update: (patch: Omit<TablesUpdate<"availability_rules">, "organization_id">) =>
+        supabase.from("availability_rules").update(patch).eq("organization_id", organizationId),
+      delete: () =>
+        supabase.from("availability_rules").delete().eq("organization_id", organizationId),
+    },
     automation_usage: {
       select: () =>
         supabase.from("automation_usage").select("*").eq("organization_id", organizationId),
@@ -229,6 +247,14 @@ function criarAcessos(supabase: SupabaseClient<Database>, organizationId: string
         supabase.from("schedules").update(patch).eq("organization_id", organizationId),
       delete: () => supabase.from("schedules").delete().eq("organization_id", organizationId),
     },
+    service_items: {
+      select: () => supabase.from("service_items").select("*").eq("organization_id", organizationId),
+      insert: (values: Omit<TablesInsert<"service_items">, "organization_id">) =>
+        supabase.from("service_items").insert({ ...values, organization_id: organizationId }),
+      update: (patch: Omit<TablesUpdate<"service_items">, "organization_id">) =>
+        supabase.from("service_items").update(patch).eq("organization_id", organizationId),
+      delete: () => supabase.from("service_items").delete().eq("organization_id", organizationId),
+    },
     thread_messages: {
       select: () =>
         supabase.from("thread_messages").select("*").eq("organization_id", organizationId),
@@ -284,6 +310,18 @@ function criarAcessos(supabase: SupabaseClient<Database>, organizationId: string
       delete: () =>
         supabase.from("webhook_endpoints").delete().eq("organization_id", organizationId),
     },
+    whatsapp_conversations: {
+      select: () =>
+        supabase.from("whatsapp_conversations").select("*").eq("organization_id", organizationId),
+      insert: (values: Omit<TablesInsert<"whatsapp_conversations">, "organization_id">) =>
+        supabase
+          .from("whatsapp_conversations")
+          .insert({ ...values, organization_id: organizationId }),
+      update: (patch: Omit<TablesUpdate<"whatsapp_conversations">, "organization_id">) =>
+        supabase.from("whatsapp_conversations").update(patch).eq("organization_id", organizationId),
+      delete: () =>
+        supabase.from("whatsapp_conversations").delete().eq("organization_id", organizationId),
+    },
     whatsapp_instances: {
       select: () =>
         supabase.from("whatsapp_instances").select("*").eq("organization_id", organizationId),
@@ -293,6 +331,16 @@ function criarAcessos(supabase: SupabaseClient<Database>, organizationId: string
         supabase.from("whatsapp_instances").update(patch).eq("organization_id", organizationId),
       delete: () =>
         supabase.from("whatsapp_instances").delete().eq("organization_id", organizationId),
+    },
+    whatsapp_messages: {
+      select: () =>
+        supabase.from("whatsapp_messages").select("*").eq("organization_id", organizationId),
+      insert: (values: Omit<TablesInsert<"whatsapp_messages">, "organization_id">) =>
+        supabase.from("whatsapp_messages").insert({ ...values, organization_id: organizationId }),
+      update: (patch: Omit<TablesUpdate<"whatsapp_messages">, "organization_id">) =>
+        supabase.from("whatsapp_messages").update(patch).eq("organization_id", organizationId),
+      delete: () =>
+        supabase.from("whatsapp_messages").delete().eq("organization_id", organizationId),
     },
   };
 }

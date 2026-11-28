@@ -38,8 +38,44 @@ const SO_TEXTO = { tools: true, images: false, structuredOutput: true } as const
 
 export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
   // ---------------------------------------------------------------------------
-  // Recomendados — do mais barato pro mais caro
+  // Recomendados — do mais barato pro mais caro (Gemini Gratuito no topo)
   // ---------------------------------------------------------------------------
+  {
+    id: "google:gemini-2.5-flash-lite",
+    provider: "google",
+    providerModelId: "gemini-2.5-flash-lite",
+    label: "Gemini 2.5 Flash-Lite (Gratuito)",
+    description:
+      "Ultrarrápido e com maior cota gratuita diária no Google AI Studio. Ideal como fallback de alto volume.",
+    contextWindow: 1_048_576,
+    maxOutputTokens: 65_536,
+    inputMicrosPerMillion: 100_000,
+    outputMicrosPerMillion: 400_000,
+    capabilities: COMPLETO,
+    tier: "economico",
+    recommended: true,
+    pricedAt: CONFERIDO_EM,
+    freeTier: true,
+    freeTierNote: "Gratuito no Google AI Studio (cota diária generosa sem cartão).",
+  },
+  {
+    id: "google:gemini-2.5-flash",
+    provider: "google",
+    providerModelId: "gemini-2.5-flash",
+    label: "Gemini 2.5 Flash (Padrão Gratuito)",
+    description:
+      "Modelo padrão do sistema: gratuito no Google AI Studio, excelente em português, RAG e uso de ferramentas.",
+    contextWindow: 1_048_576,
+    maxOutputTokens: 65_536,
+    inputMicrosPerMillion: 150_000,
+    outputMicrosPerMillion: 600_000,
+    capabilities: COMPLETO,
+    tier: "equilibrado",
+    recommended: true,
+    pricedAt: CONFERIDO_EM,
+    freeTier: true,
+    freeTierNote: "Gratuito no Google AI Studio (até 1.000–1.500 req/dia sem cartão).",
+  },
   {
     id: "openrouter:openai/gpt-5.6-luna",
     provider: "openrouter",
@@ -290,13 +326,18 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
 ];
 
 /**
- * O modelo com que todo agente novo nasce, e o padrão do `_TEMPLATE_agente`.
- *
- * É uma CONSTANTE (não uma função que consulta o cofre) porque o Zod e o
- * `insert` do painel precisam de um valor síncrono. Quando o aluno não tem
- * chave do OpenRouter, quem escolhe algo melhor é o `pickDefaultModelId`.
+ * O modelo padrão do sistema: Google Gemini 2.5 Flash (faixa gratuita oficial
+ * do Google AI Studio), mantendo todos os demais provedores selecionáveis no painel.
  */
-export const DEFAULT_MODEL_ID: ModelId = "openrouter:google/gemini-3.7-flash";
+export const DEFAULT_MODEL_ID: ModelId = "google:gemini-2.5-flash";
+
+/**
+ * Cadeia de fallback automático entre modelos Gemini gratuitos quando ocorre pico 429.
+ */
+export const GEMINI_FREE_FALLBACK_CHAIN: readonly ModelId[] = [
+  "google:gemini-2.5-flash",
+  "google:gemini-2.5-flash-lite",
+];
 
 /** Índice por id, montado uma vez só no carregamento do módulo. */
 const POR_ID = new Map<string, ModelCatalogEntry>(MODEL_CATALOG.map((m) => [m.id, m]));
@@ -320,12 +361,12 @@ export function listModelsByProvider(provider: AiProviderName): readonly ModelCa
 }
 
 /**
- * Ordem de preferência quando o app precisa escolher sozinho. Cada provedor
- * aponta pro modelo que é o melhor "padrão bom" dentro dele.
+ * Ordem de preferência quando o app precisa escolher sozinho: Google Gemini
+ * gratuito vem em 1º lugar pra evitar custos iniciais desnecessários.
  */
 const PADRAO_POR_PROVEDOR: ReadonlyArray<{ provider: AiProviderName; modelId: ModelId }> = [
+  { provider: "google", modelId: "google:gemini-2.5-flash" },
   { provider: "openrouter", modelId: "openrouter:google/gemini-3.7-flash" },
-  { provider: "google", modelId: "google:gemini-3.7-flash" },
   { provider: "openai", modelId: "openai:gpt-5.6-luna" },
   { provider: "anthropic", modelId: "anthropic:claude-haiku-4-5" },
 ];

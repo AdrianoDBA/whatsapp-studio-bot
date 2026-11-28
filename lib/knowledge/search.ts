@@ -131,13 +131,8 @@ export async function searchKnowledgeBase(params: {
 
   const todas = bases ?? [];
   if (todas.length === 0) {
-    // ⚠️ Esta frase é lida pelo MODELO e vai parar no rastro que o aluno lê, e
-    // ela não pode mandar clicar num botão que não existe: base nasce de
-    // arquivo (regra 10-N), não de tela. "Nenhuma base ATIVA" também cobre o
-    // caso de todas estarem aposentadas — daí a segunda frase.
     throw new Error(
-      "Este workspace não tem nenhuma base de conhecimento ativa. Peça pro Claude Code " +
-        "declarar uma (e, se alguma estiver aposentada, declarar ela como ativa de novo).",
+      "Este workspace ainda não tem nenhuma base de conhecimento ativa. Suba documentos na aba Conhecimento para a secretária responder com precisão.",
     );
   }
 
@@ -162,23 +157,14 @@ export async function searchKnowledgeBase(params: {
       organizationId: params.organizationId,
       supabase: params.supabase,
     });
-    const lote = await gerarEmbeddings({ modelo, textos: [perguntaCortada] });
+    const lote = await gerarEmbeddings({ modelo, textos: [perguntaCortada], mode: "query" });
     const primeiro = lote.vetores[0];
     if (!primeiro) throw new Error("embedding vazio");
     vetor = vetorParaTexto(primeiro);
 
-    // TRANSFORMAR A PERGUNTA EM NÚMEROS CUSTA DINHEIRO, E ISSO TEM QUE ENTRAR
-    // NO MEDIDOR.
-    //
-    // É pouco por busca — centavos de centavo. Mas um agente com esta
-    // ferramenta busca a cada volta do laço, e uma automação que roda de hora
-    // em hora busca o dia inteiro. Antes esse custo era calculado (o
-    // `gerarEmbeddings` devolve `costMicros`) e jogado fora: o único gasto do
-    // template que o teto não enxergava.
-    // Manda os TOKENS, não o valor: quem calcula é o banco. Mandar o valor
-    // pronto significaria que qualquer pessoa logada poderia somar um número
-    // gigante no medidor e travar os agentes do workspace inteiro.
-    if (lote.tokens > 0) {
+    // Só contabiliza tokens de embedding no medidor de custo quando o modelo
+    // for pago externamente (motor local roda no PC a custo zero).
+    if (lote.tokens > 0 && modelo.provider !== "local") {
       const { error: erroDoMedidor } = await params.supabase.rpc("org_ai_spend_add_embedding", {
         _organization_id: params.organizationId,
         _tokens: lote.tokens,
@@ -196,11 +182,12 @@ export async function searchKnowledgeBase(params: {
     );
   }
 
-  // 3. O banco compara. É ele quem confere o pertencimento ao workspace.
+  // 3. O banco compara via busca híbrida (vetorial + Full-Text PT-BR).
   const busca = await tentar(
-    params.supabase.rpc("match_document_chunks", {
+    params.supabase.rpc("match_document_chunks_hybrid", {
       _organization_id: params.organizationId,
       _knowledge_base_id: params.baseSlug ? escolhidas[0]?.id : undefined,
+      _query_text: perguntaCortada,
       _embedding: vetor,
       _limite: limitarLimite(params.limit),
       _min_similarity: limitarSimilaridade(params.minSimilarity),

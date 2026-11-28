@@ -156,6 +156,16 @@ export async function resolveEmbeddingModel(input: {
     );
   }
 
+  if (entry.provider === "local") {
+    return {
+      model: null,
+      modelId: entry.id,
+      provider: "local",
+      entry,
+      credentialSource: "local",
+    };
+  }
+
   const credencial = await resolveApiKey(entry.provider, {
     organizationId: input.organizationId,
     supabase: input.supabase,
@@ -214,7 +224,9 @@ export async function listEmbeddingCapableProviders(
   supabase: SupabaseClient<Database>,
 ): Promise<EmbeddingProviderName[]> {
   const comChave = await listConfiguredAiProviders(organizationId, supabase);
-  return EMBEDDING_PROVIDERS.filter((p) => comChave.includes(p));
+  return EMBEDDING_PROVIDERS.filter(
+    (p) => p === "local" || (comChave as readonly string[]).includes(p),
+  );
 }
 
 /** Dá pra criar base de conhecimento nesse escopo hoje? */

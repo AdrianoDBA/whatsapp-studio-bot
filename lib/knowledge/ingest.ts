@@ -129,8 +129,7 @@ export async function processarDocumento(params: {
       return marcarFalha(
         supabase,
         documentId,
-        `A base "${base.name}" está aposentada e não recebe documento novo. ` +
-          "Pra voltar a usá-la, peça pro Claude Code declarar ela como ativa de novo.",
+        `A base "${base.name}" está aposentada e não recebe documento novo. Reative-a em lib/seed/registro.ts se precisar voltar a usá-la.`,
       );
     }
 
@@ -276,6 +275,7 @@ export async function processarDocumento(params: {
         const resultado = await gerarEmbeddings({
           modelo,
           textos: lote.map((p) => p.content),
+          mode: "passage",
           signal: params.signal,
         });
         vetores = resultado.vetores;

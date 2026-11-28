@@ -19,6 +19,7 @@
  */
 import { embedMany } from "ai";
 import { calcEmbeddingCostMicros } from "@/lib/ai/embeddings";
+import { embedLocalTexts } from "@/lib/ai/local-embeddings";
 import { opcoesDeEmbedding } from "@/lib/ai/providers";
 import type { ResolvedEmbeddingModel } from "@/lib/ai/types";
 import { estimarTokens } from "./chunk";
@@ -54,9 +55,27 @@ export type EmbeddingLoteResult = {
 export async function gerarEmbeddings(p: {
   modelo: ResolvedEmbeddingModel;
   textos: string[];
+  mode?: "passage" | "query";
   signal?: AbortSignal;
 }): Promise<EmbeddingLoteResult> {
   if (p.textos.length === 0) return { vetores: [], tokens: 0, costMicros: 0 };
+
+  if (p.modelo.provider === "local") {
+    const vetores = await embedLocalTexts(p.textos, p.mode ?? "passage");
+    for (const vetor of vetores) {
+      if (vetor.length !== DIMENSOES) {
+        throw new Error(
+          `embedding: o motor local devolveu vetor de ${vetor.length} números (esperado ${DIMENSOES})`,
+        );
+      }
+    }
+    const tokens = p.textos.reduce((soma, t) => soma + estimarTokens(t), 0);
+    return { vetores, tokens, costMicros: 0 };
+  }
+
+  if (!p.modelo.model) {
+    throw new Error(`embedding: modelo remoto "${p.modelo.modelId}" não foi inicializado.`);
+  }
 
   const { embeddings, usage } = await embedMany({
     model: p.modelo.model,

@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { EmptyState } from "@/components/app/empty-state";
+import { SystemHealthCard } from "@/components/app/system-health-card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -64,6 +65,8 @@ export default async function AutomacoesPage({ params }: Props) {
           endereço secreto.
         </p>
       </div>
+
+      <SystemHealthCard orgSlug={orgSlug} />
 
       <AvisoDoTrabalhador
         temEnderecoDeBanco={temEnderecoDeBanco}

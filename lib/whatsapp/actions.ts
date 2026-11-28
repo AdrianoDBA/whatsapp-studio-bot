@@ -276,3 +276,55 @@ export async function alternarBotAction({
     return { ok: false, error: e.message || "Erro ao alterar status do bot." };
   }
 }
+
+const notifySettingsSchema = z.object({
+  orgSlug: z.string().min(1),
+  ownerNotifyPhone: z.string().max(30),
+  notifyHandoff: z.boolean(),
+  notifyDailySummary: z.boolean(),
+});
+
+/**
+ * Configura o WhatsApp do responsável pela empresa para receber alertas imediatos
+ * de transbordo humano e o Resumo Diário às 19h.
+ */
+export async function salvarNotificacoesDonoAction(
+  input: z.infer<typeof notifySettingsSchema>,
+): Promise<ActionResult> {
+  try {
+    const parsed = notifySettingsSchema.safeParse(input);
+    if (!parsed.success) {
+      return { ok: false, error: parsed.error.issues[0]?.message ?? "Dados inválidos." };
+    }
+
+    const { org } = await requireOrgRole({
+      orgSlug: parsed.data.orgSlug,
+      roles: ["owner", "admin"],
+    });
+    const supabase = await createClient();
+
+    const cleanedPhone = parsed.data.ownerNotifyPhone.replace(/\D/g, "") || null;
+
+    const { error } = await supabase.from("whatsapp_instances").upsert(
+      {
+        organization_id: org.id,
+        owner_notify_phone: cleanedPhone,
+        notify_handoff: parsed.data.notifyHandoff,
+        notify_daily_summary: parsed.data.notifyDailySummary,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "organization_id" },
+    );
+
+    if (error) {
+      logError("whatsapp.salvarNotificacoesDono", error);
+      return { ok: false, error: "Não foi possível salvar as preferências de notificação." };
+    }
+
+    revalidatePath(`/app/${parsed.data.orgSlug}/whatsapp`);
+    return { ok: true };
+  } catch (err) {
+    logError("whatsapp.salvarNotificacoesDonoAction", err);
+    return { ok: false, error: "Erro ao salvar notificações do responsável." };
+  }
+}

@@ -363,7 +363,7 @@ describe("materializarWorkspace", () => {
    * patch de propósito).
    */
   describe("as colunas do patch são EXATAMENTE as da constante, não só um subconjunto (fonte única, item 3 + N6)", () => {
-    it("agents", async () => {
+    it("agents (config entra na leitura pra preservar personalizações, mas nunca no patch)", async () => {
       await materializarWorkspace(db, "org-1", "dono-1");
       tabelas.get("agents")![0]!.name = "Nome Velho";
       await materializarWorkspace(db, "org-1", "dono-1");
@@ -371,7 +371,7 @@ describe("materializarWorkspace", () => {
       const colunasDoArquivo = colunasLidas
         .get("agents")!
         .at(-1)!
-        .filter((c) => c !== "id" && c !== "slug");
+        .filter((c) => c !== "id" && c !== "slug" && c !== "config");
       const colunasDoPatch = Object.keys(patchesAplicados.get("agents")!.at(-1)!);
       expect(new Set(colunasDoPatch)).toEqual(new Set(colunasDoArquivo));
     });

@@ -169,7 +169,7 @@ export type Database = {
       };
       agents: {
         Row: {
-          config?: Json | null;
+          config: Json;
           created_at: string;
           created_by: string | null;
           description: string | null;
@@ -187,7 +187,7 @@ export type Database = {
           updated_at: string;
         };
         Insert: {
-          config?: Json | null;
+          config?: Json;
           created_at?: string;
           created_by?: string | null;
           description?: string | null;
@@ -205,7 +205,7 @@ export type Database = {
           updated_at?: string;
         };
         Update: {
-          config?: Json | null;
+          config?: Json;
           created_at?: string;
           created_by?: string | null;
           description?: string | null;
@@ -232,6 +232,72 @@ export type Database = {
           },
         ];
       };
+      appointments: {
+        Row: {
+          client_name: string;
+          client_phone: string;
+          conversation_id: string | null;
+          created_at: string;
+          duration_minutes: number;
+          id: string;
+          notes: string | null;
+          organization_id: string;
+          protocol: string;
+          scheduled_date: string;
+          scheduled_time: string;
+          service_name: string;
+          status: string;
+          updated_at: string;
+        };
+        Insert: {
+          client_name: string;
+          client_phone: string;
+          conversation_id?: string | null;
+          created_at?: string;
+          duration_minutes?: number;
+          id?: string;
+          notes?: string | null;
+          organization_id: string;
+          protocol: string;
+          scheduled_date: string;
+          scheduled_time: string;
+          service_name?: string;
+          status?: string;
+          updated_at?: string;
+        };
+        Update: {
+          client_name?: string;
+          client_phone?: string;
+          conversation_id?: string | null;
+          created_at?: string;
+          duration_minutes?: number;
+          id?: string;
+          notes?: string | null;
+          organization_id?: string;
+          protocol?: string;
+          scheduled_date?: string;
+          scheduled_time?: string;
+          service_name?: string;
+          status?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "appointments_conversation_id_fkey";
+            columns: ["conversation_id"];
+            isOneToOne: false;
+            referencedRelation: "whatsapp_conversations";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "appointments_organization_id_fkey";
+            columns: ["organization_id"];
+            isOneToOne: false;
+            referencedRelation: "organizations";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       automation_usage: {
         Row: {
           day: string;
@@ -251,6 +317,50 @@ export type Database = {
         Relationships: [
           {
             foreignKeyName: "automation_usage_organization_id_fkey";
+            columns: ["organization_id"];
+            isOneToOne: false;
+            referencedRelation: "organizations";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      availability_rules: {
+        Row: {
+          created_at: string;
+          day_of_week: number;
+          end_time: string;
+          id: string;
+          is_active: boolean;
+          organization_id: string;
+          slot_duration_minutes: number;
+          start_time: string;
+          updated_at: string;
+        };
+        Insert: {
+          created_at?: string;
+          day_of_week: number;
+          end_time?: string;
+          id?: string;
+          is_active?: boolean;
+          organization_id: string;
+          slot_duration_minutes?: number;
+          start_time?: string;
+          updated_at?: string;
+        };
+        Update: {
+          created_at?: string;
+          day_of_week?: number;
+          end_time?: string;
+          id?: string;
+          is_active?: boolean;
+          organization_id?: string;
+          slot_duration_minutes?: number;
+          start_time?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "availability_rules_organization_id_fkey";
             columns: ["organization_id"];
             isOneToOne: false;
             referencedRelation: "organizations";
@@ -317,6 +427,7 @@ export type Database = {
           created_at: string;
           document_id: string;
           embedding: string;
+          fts: unknown;
           id: string;
           knowledge_base_id: string;
           organization_id: string;
@@ -328,6 +439,7 @@ export type Database = {
           created_at?: string;
           document_id: string;
           embedding: string;
+          fts?: unknown;
           id?: string;
           knowledge_base_id: string;
           organization_id: string;
@@ -339,6 +451,7 @@ export type Database = {
           created_at?: string;
           document_id?: string;
           embedding?: string;
+          fts?: unknown;
           id?: string;
           knowledge_base_id?: string;
           organization_id?: string;
@@ -966,49 +1079,46 @@ export type Database = {
           },
         ];
       };
-      tasks: {
+      service_items: {
         Row: {
-          assigned_to: string | null;
           created_at: string;
-          created_by: string | null;
           description: string | null;
-          due_date: string | null;
+          duration_minutes: number;
           id: string;
+          is_active: boolean;
+          is_addon: boolean;
+          name: string;
           organization_id: string;
-          priority: Database["public"]["Enums"]["task_priority"];
-          status: Database["public"]["Enums"]["task_status"];
-          title: string;
+          price_cents: number;
           updated_at: string;
         };
         Insert: {
-          assigned_to?: string | null;
           created_at?: string;
-          created_by?: string | null;
           description?: string | null;
-          due_date?: string | null;
+          duration_minutes?: number;
           id?: string;
+          is_active?: boolean;
+          is_addon?: boolean;
+          name: string;
           organization_id: string;
-          priority?: Database["public"]["Enums"]["task_priority"];
-          status?: Database["public"]["Enums"]["task_status"];
-          title: string;
+          price_cents?: number;
           updated_at?: string;
         };
         Update: {
-          assigned_to?: string | null;
           created_at?: string;
-          created_by?: string | null;
           description?: string | null;
-          due_date?: string | null;
+          duration_minutes?: number;
           id?: string;
+          is_active?: boolean;
+          is_addon?: boolean;
+          name?: string;
           organization_id?: string;
-          priority?: Database["public"]["Enums"]["task_priority"];
-          status?: Database["public"]["Enums"]["task_status"];
-          title?: string;
+          price_cents?: number;
           updated_at?: string;
         };
         Relationships: [
           {
-            foreignKeyName: "tasks_organization_id_fkey";
+            foreignKeyName: "service_items_organization_id_fkey";
             columns: ["organization_id"];
             isOneToOne: false;
             referencedRelation: "organizations";
@@ -1217,6 +1327,65 @@ export type Database = {
           },
         ];
       };
+      whatsapp_conversations: {
+        Row: {
+          bot_paused: boolean;
+          contact_jid: string;
+          contact_name: string | null;
+          contact_phone: string;
+          created_at: string;
+          handoff_reason: string | null;
+          handoff_requested_at: string | null;
+          handoff_status: string;
+          id: string;
+          last_message_at: string;
+          last_message_preview: string | null;
+          organization_id: string;
+          unread_count: number;
+          updated_at: string;
+        };
+        Insert: {
+          bot_paused?: boolean;
+          contact_jid: string;
+          contact_name?: string | null;
+          contact_phone: string;
+          created_at?: string;
+          handoff_reason?: string | null;
+          handoff_requested_at?: string | null;
+          handoff_status?: string;
+          id?: string;
+          last_message_at?: string;
+          last_message_preview?: string | null;
+          organization_id: string;
+          unread_count?: number;
+          updated_at?: string;
+        };
+        Update: {
+          bot_paused?: boolean;
+          contact_jid?: string;
+          contact_name?: string | null;
+          contact_phone?: string;
+          created_at?: string;
+          handoff_reason?: string | null;
+          handoff_requested_at?: string | null;
+          handoff_status?: string;
+          id?: string;
+          last_message_at?: string;
+          last_message_preview?: string | null;
+          organization_id?: string;
+          unread_count?: number;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "whatsapp_conversations_organization_id_fkey";
+            columns: ["organization_id"];
+            isOneToOne: false;
+            referencedRelation: "organizations";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       whatsapp_instances: {
         Row: {
           bot_enabled: boolean;
@@ -1228,11 +1397,14 @@ export type Database = {
           id: string;
           instance_name: string | null;
           last_seen_at: string | null;
+          notify_daily_summary: boolean;
+          notify_handoff: boolean;
           organization_id: string;
+          owner_notify_phone: string | null;
           phone_number: string | null;
-          provider: "baileys" | "cloud_api";
+          provider: string;
           qr_code: string | null;
-          status: "disconnected" | "connecting" | "connected" | "qr_ready";
+          status: string;
           updated_at: string;
         };
         Insert: {
@@ -1245,11 +1417,14 @@ export type Database = {
           id?: string;
           instance_name?: string | null;
           last_seen_at?: string | null;
+          notify_daily_summary?: boolean;
+          notify_handoff?: boolean;
           organization_id: string;
+          owner_notify_phone?: string | null;
           phone_number?: string | null;
-          provider?: "baileys" | "cloud_api";
+          provider?: string;
           qr_code?: string | null;
-          status?: "disconnected" | "connecting" | "connected" | "qr_ready";
+          status?: string;
           updated_at?: string;
         };
         Update: {
@@ -1262,11 +1437,14 @@ export type Database = {
           id?: string;
           instance_name?: string | null;
           last_seen_at?: string | null;
+          notify_daily_summary?: boolean;
+          notify_handoff?: boolean;
           organization_id?: string;
+          owner_notify_phone?: string | null;
           phone_number?: string | null;
-          provider?: "baileys" | "cloud_api";
+          provider?: string;
           qr_code?: string | null;
-          status?: "disconnected" | "connecting" | "connected" | "qr_ready";
+          status?: string;
           updated_at?: string;
         };
         Relationships: [
@@ -1274,6 +1452,64 @@ export type Database = {
             foreignKeyName: "whatsapp_instances_organization_id_fkey";
             columns: ["organization_id"];
             isOneToOne: true;
+            referencedRelation: "organizations";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      whatsapp_messages: {
+        Row: {
+          agent_run_id: string | null;
+          content: string;
+          conversation_id: string;
+          created_at: string;
+          direction: string;
+          id: string;
+          organization_id: string;
+          provider_msg_id: string | null;
+          sender_type: string;
+        };
+        Insert: {
+          agent_run_id?: string | null;
+          content: string;
+          conversation_id: string;
+          created_at?: string;
+          direction: string;
+          id?: string;
+          organization_id: string;
+          provider_msg_id?: string | null;
+          sender_type: string;
+        };
+        Update: {
+          agent_run_id?: string | null;
+          content?: string;
+          conversation_id?: string;
+          created_at?: string;
+          direction?: string;
+          id?: string;
+          organization_id?: string;
+          provider_msg_id?: string | null;
+          sender_type?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "whatsapp_messages_agent_run_id_fkey";
+            columns: ["agent_run_id"];
+            isOneToOne: false;
+            referencedRelation: "agent_runs";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "whatsapp_messages_conversation_id_fkey";
+            columns: ["conversation_id"];
+            isOneToOne: false;
+            referencedRelation: "whatsapp_conversations";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "whatsapp_messages_organization_id_fkey";
+            columns: ["organization_id"];
+            isOneToOne: false;
             referencedRelation: "organizations";
             referencedColumns: ["id"];
           },
@@ -1389,6 +1625,28 @@ export type Database = {
         };
         Returns: undefined;
       };
+      get_daily_ai_requests: {
+        Args: { _organization_id: string };
+        Returns: number;
+      };
+      get_platform_workspaces_overview: {
+        Args: never;
+        Returns: {
+          active_model: string;
+          appointments_count: number;
+          bot_enabled: boolean;
+          created_at: string;
+          docs_count: number;
+          member_count: number;
+          month_runs: number;
+          month_spent_micros: number;
+          name: string;
+          organization_id: string;
+          slug: string;
+          whatsapp_phone: string;
+          whatsapp_status: string;
+        }[];
+      };
       has_org_role: {
         Args: {
           _org_id: string;
@@ -1422,6 +1680,25 @@ export type Database = {
           _limite?: number;
           _min_similarity?: number;
           _organization_id: string;
+        };
+        Returns: {
+          chunk_id: string;
+          content: string;
+          document_id: string;
+          document_title: string;
+          knowledge_base_id: string;
+          seq: number;
+          similarity: number;
+        }[];
+      };
+      match_document_chunks_hybrid: {
+        Args: {
+          _embedding?: string;
+          _knowledge_base_id?: string;
+          _limite?: number;
+          _min_similarity?: number;
+          _organization_id: string;
+          _query_text?: string;
         };
         Returns: {
           chunk_id: string;
@@ -1647,8 +1924,6 @@ export type Database = {
       document_status: "pending" | "processing" | "ready" | "failed";
       job_status: "pending" | "running" | "done" | "failed" | "cancelled";
       org_role: "owner" | "admin" | "member";
-      task_priority: "low" | "medium" | "high";
-      task_status: "pending" | "in_progress" | "done";
       thread_message_role: "user" | "assistant" | "tool";
     };
     CompositeTypes: {
@@ -1784,8 +2059,6 @@ export const Constants = {
       document_status: ["pending", "processing", "ready", "failed"],
       job_status: ["pending", "running", "done", "failed", "cancelled"],
       org_role: ["owner", "admin", "member"],
-      task_priority: ["low", "medium", "high"],
-      task_status: ["pending", "in_progress", "done"],
       thread_message_role: ["user", "assistant", "tool"],
     },
   },

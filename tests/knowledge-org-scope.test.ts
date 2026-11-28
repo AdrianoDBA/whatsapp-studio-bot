@@ -312,7 +312,7 @@ describe("searchKnowledgeBase — o workspace A nunca vê o B", () => {
     // levem o workspace de quem perguntou. Fixar o número faria o teste
     // quebrar a cada chamada nova, sem proteger nada a mais.
     expect(mundo.funcoes.length).toBeGreaterThanOrEqual(1);
-    expect(mundo.funcoes.map((f) => f.nome)).toContain("match_document_chunks");
+    expect(mundo.funcoes.map((f) => f.nome)).toContain("match_document_chunks_hybrid");
     for (const f of mundo.funcoes) {
       expect(f.args._organization_id).toBe(ORG_A);
     }
@@ -360,7 +360,7 @@ describe("searchKnowledgeBase — o resto do contrato", () => {
     }).catch((e: Error) => e.message);
 
     expect(erro).not.toMatch(/crie uma/i);
-    expect(erro).toMatch(/Claude Code/);
+    expect(erro).toMatch(/Suba documentos na aba Conhecimento/i);
   });
 
   it("pergunta de uma letra é recusada antes de gastar dinheiro", async () => {
@@ -547,7 +547,7 @@ describe("base aposentada some da busca, sem perder o que já foi indexado", () 
       query: "contrato",
     }).catch((e: Error) => e.message);
 
-    expect(erro).toMatch(/Claude Code/);
+    expect(erro).toMatch(/Suba documentos na aba Conhecimento/i);
     expect(erro).not.toMatch(/Crie uma em Conhecimento/);
   });
 

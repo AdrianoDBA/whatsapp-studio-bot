@@ -280,31 +280,16 @@ export async function getEmbeddingReadiness(
     };
   }
 
-  const prontos = EMBEDDING_PROVIDERS.filter((p) => comChave.includes(p));
+  const externosProntos = EMBEDDING_PROVIDERS.filter(
+    (p) => p !== "local" && comChave.includes(p),
+  );
+  const prontos: typeof EMBEDDING_PROVIDERS[number][] = ["local", ...externosProntos];
   const semEmbedding = PROVEDORES_SEM_EMBEDDING.filter((p) => comChave.includes(p));
 
-  if (prontos.length > 0) {
-    return {
-      pronto: true,
-      provedoresProntos: [...prontos],
-      provedoresSemEmbedding: [...semEmbedding],
-      mensagem: null,
-    };
-  }
-
-  // Duas situações diferentes, duas frases diferentes. Dizer "cadastre uma
-  // chave" pra quem JÁ cadastrou uma é o jeito mais rápido de perder a pessoa.
-  const mensagem =
-    semEmbedding.length > 0
-      ? textoAjudaEmbedding()
-      : "Antes de subir um documento, cadastre uma chave em Configurações → " +
-        "Integrações. A do OpenRouter é a mais simples: uma chave só serve pros agentes e " +
-        "pra ler os seus documentos.";
-
   return {
-    pronto: false,
-    provedoresProntos: [],
+    pronto: true,
+    provedoresProntos: prontos,
     provedoresSemEmbedding: [...semEmbedding],
-    mensagem,
+    mensagem: null,
   };
 }

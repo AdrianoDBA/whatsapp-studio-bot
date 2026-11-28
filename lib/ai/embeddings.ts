@@ -41,20 +41,32 @@ const CONFERIDO_EM = "2026-08-21";
  */
 export const EMBEDDING_CATALOG: readonly EmbeddingCatalogEntry[] = [
   {
+    id: "local:multilingual-e5-small",
+    provider: "local",
+    providerModelId: "multilingual-e5-small",
+    label: "Motor Local PT-BR (100% Offline / Grátis)",
+    description:
+      "Padrão recomendado: indexa e busca seus PDFs diretamente no seu PC, sem gastar cota nem depender de chave externa.",
+    dimensions: 1536,
+    microsPerMillion: 0,
+    maxInputTokens: 512,
+    pricedAt: CONFERIDO_EM,
+    recommended: true,
+  },
+  {
     id: "openrouter:openai/text-embedding-3-small",
     provider: "openrouter",
     providerModelId: "openai/text-embedding-3-small",
     label: "Embedding 3 Small (via OpenRouter)",
     description:
-      "O melhor pra começar: usa a MESMA chave do OpenRouter que os agentes já usam, então " +
-      "você não precisa de conta em mais lugar nenhum.",
+      "Usa a chave do OpenRouter (pago sob demanda). Útil caso queira indexar na nuvem sem usar CPU local.",
     dimensions: 1536,
     // US$ 0,02 por 1M de tokens + a taxa do OpenRouter. Conferido ao vivo:
     // 1 token custou US$ 0,00000002.
     microsPerMillion: 20_000,
     maxInputTokens: 8_191,
     pricedAt: CONFERIDO_EM,
-    recommended: true,
+    recommended: false,
   },
   {
     id: "openrouter:openai/text-embedding-3-large",
@@ -127,7 +139,7 @@ export const EMBEDDING_CATALOG: readonly EmbeddingCatalogEntry[] = [
  * Mudou aqui, mude na migration — senão uma base criada pelo SQL Editor e uma
  * criada pela tela indexariam com modelos diferentes.
  */
-export const DEFAULT_EMBEDDING_MODEL_ID: ModelId = "openrouter:openai/text-embedding-3-small";
+export const DEFAULT_EMBEDDING_MODEL_ID: ModelId = "local:multilingual-e5-small";
 
 const POR_ID = new Map<string, EmbeddingCatalogEntry>(EMBEDDING_CATALOG.map((e) => [e.id, e]));
 

@@ -92,6 +92,10 @@ export type ModelCatalogEntry = {
   pricedAt: string;
   /** aviso em PT-BR sobre o preço (promoção com data, faixa por tamanho) */
   pricingNote?: string;
+  /** true quando possui cota gratuita oficial (ex: Google AI Studio) */
+  freeTier?: boolean;
+  /** explicação curta sobre a faixa gratuita exibida no seletor */
+  freeTierNote?: string;
 };
 
 /** O que `parseModelId` devolve. Ver `model-id.ts`. */
@@ -189,8 +193,8 @@ export type AiConfigErrorCode =
 /** Modelo de embedding pronto pro `embedMany` do AI SDK v6. */
 export type EmbeddingModel = EmbeddingModelV3;
 
-/** Os provedores que TÊM endpoint de embedding. */
-export const EMBEDDING_PROVIDERS = ["openrouter", "openai", "google"] as const;
+/** Os provedores que TÊM motor de embedding ("local" roda no PC sem chave externa). */
+export const EMBEDDING_PROVIDERS = ["local", "google", "openrouter", "openai"] as const;
 
 export type EmbeddingProviderName = (typeof EMBEDDING_PROVIDERS)[number];
 
@@ -236,12 +240,12 @@ export type EmbeddingCatalogEntry = {
 
 /** O que `resolveEmbeddingModel` devolve: modelo pronto + a ficha dele. */
 export type ResolvedEmbeddingModel = {
-  model: EmbeddingModel;
+  model: EmbeddingModel | null;
   modelId: ModelId;
   provider: EmbeddingProviderName;
   entry: EmbeddingCatalogEntry;
-  /** de onde veio a chave. Serve pro log, nunca pra tela do aluno. */
-  credentialSource: CredentialSource;
+  /** de onde veio a chave ("local" quando não usa chave externa). */
+  credentialSource: CredentialSource | "local";
 };
 
 /**

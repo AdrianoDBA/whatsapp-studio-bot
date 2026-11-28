@@ -77,6 +77,7 @@ const entregaPorEmail = z.object({
 export const entregaSchema = z.discriminatedUnion("tipo", [
   z.object({ tipo: z.literal("nenhuma") }),
   entregaPorEmail,
+  z.object({ tipo: z.literal("whatsapp_dono") }),
   // Aceito no banco desde já; a tela só passa a oferecer na onda das conexões.
   z.object({ tipo: z.literal("conexao"), slug: z.string().min(1), caminho: z.string().min(1) }),
 ]);
@@ -107,6 +108,7 @@ export const entregaSchema = z.discriminatedUnion("tipo", [
 export const entregaDeEntradaSchema = z.discriminatedUnion("tipo", [
   z.object({ tipo: z.literal("nenhuma") }),
   entregaPorEmail,
+  z.object({ tipo: z.literal("whatsapp_dono") }),
 ]);
 
 export type Entrega = z.infer<typeof entregaSchema>;
@@ -126,6 +128,18 @@ export async function entregarResultado(p: {
   linkDaExecucao: string;
 }): Promise<{ ok: true; simulado: boolean } | { ok: false; erro: string }> {
   if (p.entrega.tipo === "nenhuma") return { ok: true, simulado: false };
+
+  if (p.entrega.tipo === "whatsapp_dono") {
+    if (!p.acoes.whatsappDono) {
+      return { ok: false, erro: "Canal de entrega no WhatsApp do responsável não disponível." };
+    }
+    const r = await p.acoes.whatsappDono({
+      tipo: "daily_summary",
+      mensagem: `📊 *${p.nomeDaAutomacao}*\n\n${p.output}\n\n🔗 Detalhes: ${p.linkDaExecucao}`,
+    });
+    if (!r.ok) return { ok: false, erro: r.erro };
+    return { ok: true, simulado: r.simulado };
+  }
 
   if (p.entrega.tipo === "email") {
     const r = await p.acoes.email({

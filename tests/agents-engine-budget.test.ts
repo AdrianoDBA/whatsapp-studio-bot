@@ -162,6 +162,7 @@ function agenteDeTeste(patch: Partial<AgentRecord> = {}): AgentRecord {
     slug: "agente-de-teste",
     name: "Agente de teste",
     description: null,
+    config: {},
     system_prompt: "Você ajuda o time.",
     model: MODELO,
     temperature: 0.7,

@@ -2,12 +2,15 @@ import {
   ActivityIcon,
   BookOpenIcon,
   BotIcon,
+  Building2Icon,
   BuildingIcon,
   CalendarClockIcon,
+  CalendarIcon,
   DollarSignIcon,
   GaugeIcon,
   HomeIcon,
   type LucideIcon,
+  MessageSquareIcon,
   PlugIcon,
   ShieldIcon,
   SmartphoneIcon,
@@ -47,6 +50,8 @@ export type PlatformNavItem = {
  */
 export const navItems: NavItem[] = [
   { path: "/dashboard", label: "Início", icon: HomeIcon },
+  { path: "/conversas", label: "Conversas", icon: MessageSquareIcon },
+  { path: "/agenda", label: "Agenda", icon: CalendarIcon },
   { path: "/agentes", label: "Agentes", icon: BotIcon },
   { path: "/conhecimento", label: "Conhecimento", icon: BookOpenIcon },
   { path: "/whatsapp", label: "WhatsApp & Celular", icon: SmartphoneIcon },
@@ -103,6 +108,11 @@ export const navItems: NavItem[] = [
  * link não protege nada sozinho; é só pra não poluir a tela de quem não usa.
  */
 export const platformNavItems: PlatformNavItem[] = [
+  {
+    href: "/plataforma/workspaces",
+    label: "Workspaces & Clientes",
+    icon: Building2Icon,
+  },
   {
     href: "/plataforma/configuracoes",
     label: "Configurações da plataforma",

@@ -1,12 +1,26 @@
 import { NextResponse } from "next/server";
 import { systemPool } from "@/lib/automation/pg";
 import { logError } from "@/lib/logger";
+import { verifyHmacSignature } from "@/lib/whatsapp/hmac";
 
 export const runtime = "nodejs";
 
 export async function POST(req: Request) {
   try {
-    const body = await req.json();
+    const rawBody = await req.text();
+    const signature = req.headers.get("x-hub-signature-256");
+
+    if (!verifyHmacSignature(rawBody, signature)) {
+      return NextResponse.json({ ok: false, error: "Assinatura inválida" }, { status: 401 });
+    }
+
+    const body = JSON.parse(rawBody) as {
+      sessionId?: string;
+      profile?: string;
+      status?: string;
+      connectedNumber?: string;
+      lastConnected?: string;
+    };
     const sessionId = body.sessionId || body.profile;
     const status = body.status;
     const connectedNumber = body.connectedNumber;
@@ -42,8 +56,11 @@ export async function POST(req: Request) {
     }
 
     return NextResponse.json({ ok: true });
-  } catch (err: any) {
+  } catch (err) {
     logError("whatsapp.statusWebhook", err);
-    return NextResponse.json({ ok: false, error: err.message }, { status: 500 });
+    return NextResponse.json(
+      { ok: false, error: err instanceof Error ? err.message : "Erro interno" },
+      { status: 500 },
+    );
   }
 }

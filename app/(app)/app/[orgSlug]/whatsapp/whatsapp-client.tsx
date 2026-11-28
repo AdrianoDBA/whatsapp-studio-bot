@@ -25,6 +25,7 @@ import {
   consultarStatusWhatsAppAction,
   desconectarWhatsAppAction,
   salvarCloudApiAction,
+  salvarNotificacoesDonoAction,
   solicitarQrCodeAction,
 } from "@/lib/whatsapp/actions";
 import type { WhatsAppInstance } from "@/lib/whatsapp/types";
@@ -44,6 +45,15 @@ export function WhatsAppClient({ orgSlug, initialInstance }: Props) {
   const [wabaId, setWabaId] = useState(initialInstance?.cloud_waba_id || "");
   const [accessToken, setAccessToken] = useState(initialInstance?.cloud_access_token || "");
   const [phoneNumber, setPhoneNumber] = useState(initialInstance?.phone_number || "");
+
+  // Notificações no WhatsApp do dono
+  const [ownerNotifyPhone, setOwnerNotifyPhone] = useState(
+    initialInstance?.owner_notify_phone || "",
+  );
+  const [notifyHandoff, setNotifyHandoff] = useState(initialInstance?.notify_handoff ?? true);
+  const [notifyDailySummary, setNotifyDailySummary] = useState(
+    initialInstance?.notify_daily_summary ?? true,
+  );
 
   const isConnected = instance?.status === "connected";
 
@@ -448,6 +458,76 @@ export function WhatsAppClient({ orgSlug, initialInstance }: Props) {
           </Card>
         </TabsContent>
       </Tabs>
+
+      {/* Card de Notificações no WhatsApp do Dono / Gestor */}
+      <Card className="border-border/60">
+        <CardHeader>
+          <CardTitle className="text-lg">Alertas e Resumo no WhatsApp do Responsável</CardTitle>
+          <CardDescription>
+            Informe o número do dono ou gerente para receber alertas imediatos quando um cliente pedir atendimento humano e o Resumo Diário às 19h.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setIsLoading(true);
+              const res = await salvarNotificacoesDonoAction({
+                orgSlug,
+                ownerNotifyPhone,
+                notifyHandoff,
+                notifyDailySummary,
+              });
+              setIsLoading(false);
+              if (res.ok) {
+                toast.success("Preferências de notificação salvas!");
+              } else {
+                toast.error(res.error || "Erro ao salvar preferências.");
+              }
+            }}
+            className="space-y-4 max-w-xl"
+          >
+            <div className="space-y-1.5">
+              <Label htmlFor="ownerNotifyPhone">WhatsApp do Responsável (com DDI + DDD)</Label>
+              <Input
+                id="ownerNotifyPhone"
+                value={ownerNotifyPhone}
+                onChange={(e) => setOwnerNotifyPhone(e.target.value)}
+                placeholder="Ex: 5511999998888"
+              />
+              <p className="text-xs text-muted-foreground">
+                Somente números, incluindo 55 + DDD + número.
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <label className="flex items-center gap-2 text-sm cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={notifyHandoff}
+                  onChange={(e) => setNotifyHandoff(e.target.checked)}
+                  className="accent-primary h-4 w-4"
+                />
+                Avisar imediatamente quando a IA transferir um cliente para humano
+              </label>
+
+              <label className="flex items-center gap-2 text-sm cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={notifyDailySummary}
+                  onChange={(e) => setNotifyDailySummary(e.target.checked)}
+                  className="accent-primary h-4 w-4"
+                />
+                Enviar o Resumo Diário de Atendimentos (19h) no WhatsApp
+              </label>
+            </div>
+
+            <Button type="submit" disabled={isLoading} variant="outline">
+              {isLoading ? "Salvando..." : "Salvar Alertas do Responsável"}
+            </Button>
+          </form>
+        </CardContent>
+      </Card>
     </div>
   );
 }

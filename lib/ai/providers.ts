@@ -119,10 +119,13 @@ export type BuildEmbeddingModelInput = {
  * "Matryoshka" (o vetor curto é um prefixo bem-comportado do longo), então
  * truncar não estraga a busca.
  */
-export function buildEmbeddingModel(input: BuildEmbeddingModelInput): EmbeddingModel {
+export function buildEmbeddingModel(input: BuildEmbeddingModelInput): EmbeddingModel | null {
   const { provider, providerModelId, apiKey } = input;
 
   switch (provider) {
+    case "local":
+      return null;
+
     case "openrouter": {
       // O OpenRouter fala a mesma API da OpenAI também aqui: o endpoint
       // `/embeddings` existe e devolve 1536 dimensões (conferido ao vivo em
@@ -167,6 +170,8 @@ export function opcoesDeEmbedding(
   dimensions: number,
 ): Record<string, Record<string, number>> {
   switch (provider) {
+    case "local":
+      return {};
     // O OpenRouter repassa o pedido pra OpenAI, então a opção é a mesma dela.
     case "openrouter":
       return { openai: { dimensions } };

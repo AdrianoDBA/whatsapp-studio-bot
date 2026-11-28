@@ -28,18 +28,18 @@ export function EmbeddingKeyCard({
   prontidao: EmbeddingReadiness;
 }) {
   if (prontidao.pronto) {
-    // ⚠️ O NOME BONITO VEM DO CATÁLOGO, sempre. Aqui já existiu um
-    // `p === "openai" ? "OpenAI" : "Google"` — escrito quando só havia dois
-    // provedores de embedding. Quando o OpenRouter entrou, ele caiu no "senão"
-    // e a tela passou a dizer "sua chave da Google" pra quem só tinha
-    // OpenRouter cadastrado. Nome de provedor mora em `lib/secrets/providers.ts`
-    // e em lugar nenhum mais.
-    const nomes = prontidao.provedoresProntos.map((p) => getProviderInfo(p).label).join(" e ");
+    const externos = prontidao.provedoresProntos.filter((p) => p !== "local");
+    const nomesExternos = externos.map((p) => getProviderInfo(p).label).join(" e ");
     return (
-      <p className="flex items-center gap-2 text-muted-foreground text-xs">
-        <SparklesIcon className="h-3.5 w-3.5 text-primary" />
-        Os documentos vão ser lidos com a sua chave da {nomes}.
-      </p>
+      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-4 py-2.5 text-xs text-muted-foreground">
+        <SparklesIcon className="h-4 w-4 text-emerald-500 shrink-0" />
+        <span>
+          <strong className="text-foreground">Motor RAG 100% Local Ativo (Grátis)</strong> — seus
+          PDFs e textos são indexados e buscados diretamente no seu computador (sem gastar cota
+          externa).
+          {nomesExternos ? ` Chaves adicionais disponíveis: ${nomesExternos}.` : ""}
+        </span>
+      </div>
     );
   }
 

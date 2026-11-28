@@ -48,7 +48,9 @@ describe("as listas fechadas", () => {
       "agent_run_steps",
       "agent_runs",
       "agents",
+      "appointments",
       "automation_usage",
+      "availability_rules",
       "document_chunks",
       "documents",
       "invitations",
@@ -58,9 +60,13 @@ describe("as listas fechadas", () => {
       "org_ai_limits",
       "org_ai_spend",
       "schedules",
+      "service_items",
       "thread_messages",
       "threads",
       "webhook_endpoints",
+      "whatsapp_conversations",
+      "whatsapp_instances",
+      "whatsapp_messages",
     ]);
   });
 
@@ -89,7 +95,9 @@ describe("as listas fechadas", () => {
       "fail_document",
       "finish_agent_run",
       "finish_document_indexing",
+      "get_daily_ai_requests",
       "match_document_chunks",
+      "match_document_chunks_hybrid",
       // Sem esta, o teto de gasto funciona no painel e quebra às 8h da manhã:
       // é ela que o motor lê no passo 2a, e pela automação a leitura passa pela
       // ponte.

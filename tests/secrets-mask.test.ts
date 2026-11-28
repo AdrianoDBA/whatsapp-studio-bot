@@ -96,10 +96,10 @@ describe("maskCredential — o que a tela mostra", () => {
 describe("catálogo de provedores", () => {
   test("tem exatamente os cinco provedores que o banco aceita", () => {
     expect(CREDENTIAL_PROVIDERS.map((p) => p.id)).toEqual([
+      "google",
       "openrouter",
       "anthropic",
       "openai",
-      "google",
       "resend",
     ]);
   });
@@ -109,10 +109,10 @@ describe("catálogo de provedores", () => {
       "resend",
     ]);
     expect(listAiProviders().map((p) => p.id)).toEqual([
+      "google",
       "openrouter",
       "anthropic",
       "openai",
-      "google",
     ]);
   });
 

@@ -34,10 +34,13 @@ export default async function LimitesPage({ params }: Props) {
   const { org } = await requireOrgRole({ orgSlug, roles: ["owner", "admin"] });
 
   const supabase = await createClient();
-  const [status, historico] = await Promise.all([
+  const [status, historico, { data: dailyRequests }] = await Promise.all([
     getBudgetStatus({ organizationId: org.id, supabase }),
     getMonthlySpendHistory({ organizationId: org.id, supabase }),
+    supabase.rpc("get_daily_ai_requests", { _organization_id: org.id }),
   ]);
+
+  const requisicoesHoje = dailyRequests ?? 0;
 
   return (
     <div className="max-w-3xl space-y-8">
@@ -49,6 +52,32 @@ export default async function LimitesPage({ params }: Props) {
           execução.
         </p>
       </div>
+
+      {/* Medidor da Cota Gratuita Google Gemini */}
+      <Card className="border-emerald-500/30 bg-emerald-500/5">
+        <CardHeader className="border-border/60 border-b bg-transparent py-3">
+          <CardTitle className="label-mono text-[10px]">
+            / cota gratuita diária (google gemini)
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="flex flex-wrap items-center justify-between gap-4 p-5">
+          <div className="space-y-1">
+            <p className="font-semibold text-xl tracking-tight">
+              {requisicoesHoje.toLocaleString("pt-BR")} / 1.000 requisições hoje
+            </p>
+            <p className="text-xs text-muted-foreground">
+              Margem gratuita estimada no Google AI Studio (sem cartão de crédito). Se ocorrer pico
+              de acessos (429), o guardião alterna automaticamente entre Gemini 2.5 Flash e Flash-Lite.
+            </p>
+          </div>
+          <div className="h-2.5 w-40 rounded-full bg-muted overflow-hidden">
+            <div
+              className="h-full bg-emerald-500 transition-all"
+              style={{ width: `${Math.min(100, Math.round((requisicoesHoje / 1000) * 100))}%` }}
+            />
+          </div>
+        </CardContent>
+      </Card>
 
       {status === null ? (
         <Card className="border-destructive/40 bg-destructive/5">

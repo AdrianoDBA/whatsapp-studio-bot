@@ -46,6 +46,7 @@ import { ResendAdapter } from "@/lib/email/adapters/resend";
 import { ResultadoDaAutomacao } from "@/lib/email/templates/resultado-da-automacao";
 import { logError } from "@/lib/logger";
 import { resolveEmailSender } from "@/lib/secrets";
+import { notificarDonoWhatsApp } from "@/lib/whatsapp/send";
 import type { Database } from "@/types/supabase";
 import { conferirEnderecoDeSaida, PRAZO_DA_ACAO_MS, TETO_DA_RESPOSTA_BYTES } from "./acoes-url";
 
@@ -95,29 +96,19 @@ export type PedidoDeHttp = {
   cabecalhos?: Record<string, string>;
 };
 
+export type PedidoDeWhatsAppDono = {
+  tipo: "handoff" | "daily_summary";
+  mensagem: string;
+};
+
 export type Acoes = {
   email(p: PedidoDeEmail): Promise<ResultadoDeAcao>;
   http(p: PedidoDeHttp): Promise<ResultadoDeAcao>;
+  whatsappDono?(p: PedidoDeWhatsAppDono): Promise<ResultadoDeAcao>;
 };
 
-/**
- * O passo que vai pro rastro. Quem grava de verdade é quem passa `registrar`.
- *
- * `detalhe` é o que a ação fez **ou o que ela teria feito** — cortado no mesmo
- * tamanho do que já valia pro erro (500 caracteres). Em modo real ele é o id
- * da mensagem no email e o começo da resposta no http; em ensaio ele é a FRASE
- * EM PORTUGUÊS do que teria acontecido ("eu teria mandado um email para
- * chefe@empresa.com com o assunto …"), e é ela que o rastro escreve no aviso
- * "✋ Ensaio". Fica `null` só em erro (o que houve já mora em `erro`).
- *
- * ⚠️ ESSA SEMÂNTICA MUDOU NA REVISÃO DA ONDA 7, e a antiga era o defeito: em
- * ensaio o `detalhe` ficava `null` ("nada aconteceu de verdade pra
- * registrar"), então o rastro só sabia escrever "eu teria feito isso" — sem
- * dizer O QUÊ. Como ensaio é o PADRÃO (regra 10-L), essa é justamente a frase
- * que o aluno mais lê, e ela não informava nada.
- */
 export type PassoDeAcao = {
-  acao: "email" | "http";
+  acao: "email" | "http" | "whatsapp_dono";
   entrada: Record<string, unknown>;
   simulado: boolean;
   erro: string | null;
@@ -135,6 +126,9 @@ type Dependencias = {
   enviarEmail?: (
     p: PedidoDeEmail,
   ) => Promise<{ ok: true; id: string } | { ok: false; error: string }>;
+  enviarWhatsAppDono?: (
+    p: PedidoDeWhatsAppDono,
+  ) => Promise<{ ok: true; detalhe?: string } | { ok: false; error: string }>;
   /** Injetável pra teste. */
   buscar?: typeof fetch;
 };
@@ -256,7 +250,7 @@ export function criarAcoes(dep: Dependencias): Acoes {
   const ensaio = dep.modo === "ensaio";
 
   async function comRastro(
-    acao: "email" | "http",
+    acao: "email" | "http" | "whatsapp_dono",
     entrada: Record<string, unknown>,
     fazer: () => Promise<ResultadoDeAcao>,
   ): Promise<ResultadoDeAcao> {
@@ -378,6 +372,28 @@ export function criarAcoes(dep: Dependencias): Acoes {
         return { ok: true, simulado: false, detalhe: cortado };
       });
     },
+
+    async whatsappDono(p) {
+      const entrada = { tipo: p.tipo, mensagem: encurtar(p.mensagem, 160) };
+      return comRastro("whatsapp_dono", entrada, async () => {
+        if (ensaio) {
+          return {
+            ok: true,
+            simulado: true,
+            oQueEuFaria: { ...entrada, mensagemCompleta: p.mensagem },
+            detalhe: `eu teria avisado o WhatsApp do responsável (${p.tipo}): "${encurtar(p.mensagem, 100)}".`,
+          };
+        }
+        if (!dep.enviarWhatsAppDono) {
+          return {
+            ok: false,
+            erro: "Envio de WhatsApp para o responsável não está conectado nesta execução.",
+          };
+        }
+        const r = await dep.enviarWhatsAppDono(p);
+        return r.ok ? { ok: true, simulado: false, detalhe: r.detalhe } : { ok: false, erro: r.error };
+      });
+    },
   };
 }
 
@@ -445,6 +461,15 @@ export function criarAcoesDoMotor(p: {
       // array não sabe disso, daí a checagem `primeiro?.ok` de sobra.
       const primeiro = resultados[0];
       return { ok: true, id: primeiro?.ok ? primeiro.id : "" };
+    },
+    enviarWhatsAppDono: async (pedido) => {
+      const r = await notificarDonoWhatsApp({
+        organizationId: p.organizationId,
+        text: pedido.mensagem,
+        kind: pedido.tipo,
+      });
+      if (!r.ok) return { ok: false, error: r.error };
+      return { ok: true, detalhe: r.skipped ?? "WhatsApp do responsável notificado." };
     },
   });
 }

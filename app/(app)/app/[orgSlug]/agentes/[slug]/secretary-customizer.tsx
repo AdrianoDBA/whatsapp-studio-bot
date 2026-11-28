@@ -13,6 +13,9 @@ import {
   CheckCircle2Icon,
   HelpCircleIcon,
   AlertTriangleIcon,
+  PlusIcon,
+  Trash2Icon,
+  PackageIcon,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -23,12 +26,20 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { BotToggle } from "@/components/whatsapp/bot-toggle";
 import {
+  atualizarServicoAction,
+  criarServicoAction,
+  removerServicoAction,
+} from "@/lib/services/actions";
+import {
   TONE_OPTIONS,
   buildSecretaryPrompt,
   type SecretaryConfig,
   type SecretaryTone,
 } from "@/lib/whatsapp/secretary-prompt";
 import { salvarConfiguracaoSecretariaAction } from "@/lib/whatsapp/secretary-actions";
+import type { Tables } from "@/types/supabase";
+
+type ServiceItem = Tables<"service_items">;
 
 type Props = {
   orgSlug: string;
@@ -36,6 +47,7 @@ type Props = {
   agentId: string;
   initialPrompt: string;
   initialConfig: Partial<SecretaryConfig> | null;
+  initialServices: ServiceItem[];
   podeEditar: boolean;
 };
 
@@ -45,9 +57,15 @@ export function SecretaryCustomizer({
   agentId,
   initialPrompt,
   initialConfig,
+  initialServices,
   podeEditar,
 }: Props) {
   const [isPending, startTransition] = useTransition();
+  const [services, setServices] = useState<ServiceItem[]>(initialServices);
+  const [newSvcName, setNewSvcName] = useState("");
+  const [newSvcPrice, setNewSvcPrice] = useState("");
+  const [newSvcDuration, setNewSvcDuration] = useState("60");
+  const [newSvcAddon, setNewSvcAddon] = useState(false);
 
   // Estados dos campos guiados
   const [assistantName, setAssistantName] = useState(
@@ -134,6 +152,76 @@ export function SecretaryCustomizer({
     });
   }
 
+  function handleAddService(e: React.FormEvent) {
+    e.preventDefault();
+    if (!podeEditar || !newSvcName.trim()) return;
+    const parsedPrice = Number(newSvcPrice.replace(",", ".")) || 0;
+    const parsedDuration = Math.max(5, Number(newSvcDuration) || 60);
+
+    startTransition(async () => {
+      const res = await criarServicoAction({
+        orgSlug,
+        name: newSvcName.trim(),
+        priceReais: parsedPrice,
+        durationMinutes: parsedDuration,
+        isAddon: newSvcAddon,
+      });
+      if (!res.ok) {
+        toast.error(res.error || "Erro ao adicionar serviço.");
+        return;
+      }
+      if (!res.data) {
+        toast.error("Erro ao adicionar serviço.");
+        return;
+      }
+      setServices((prev) => [
+        ...prev,
+        {
+          id: res.data!.id,
+          organization_id: "",
+          name: newSvcName.trim(),
+          description: null,
+          price_cents: Math.round(parsedPrice * 100),
+          duration_minutes: parsedDuration,
+          is_addon: newSvcAddon,
+          is_active: true,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+      ]);
+      setNewSvcName("");
+      setNewSvcPrice("");
+      setNewSvcAddon(false);
+      toast.success("Serviço adicionado ao catálogo de orçamento real!");
+    });
+  }
+
+  function handleToggleService(svc: ServiceItem) {
+    if (!podeEditar) return;
+    startTransition(async () => {
+      const next = !svc.is_active;
+      const res = await atualizarServicoAction({ orgSlug, serviceId: svc.id, isActive: next });
+      if (!res.ok) {
+        toast.error(res.error || "Erro ao atualizar serviço.");
+        return;
+      }
+      setServices((prev) => prev.map((s) => (s.id === svc.id ? { ...s, is_active: next } : s)));
+    });
+  }
+
+  function handleRemoveService(serviceId: string) {
+    if (!podeEditar) return;
+    startTransition(async () => {
+      const res = await removerServicoAction({ orgSlug, serviceId });
+      if (!res.ok) {
+        toast.error(res.error || "Erro ao remover serviço.");
+        return;
+      }
+      setServices((prev) => prev.filter((s) => s.id !== serviceId));
+      toast.success("Serviço removido do catálogo.");
+    });
+  }
+
   return (
     <div className="space-y-4">
       {/* Controle de Ligar / Desligar Bot */}
@@ -185,6 +273,13 @@ export function SecretaryCustomizer({
               >
                 <SlidersIcon className="h-3.5 w-3.5" />
                 Atendimento Guiado
+              </TabsTrigger>
+              <TabsTrigger
+                value="catalogo"
+                className="gap-1.5 rounded-none border-b-2 border-transparent px-3 py-2 text-xs data-[state=active]:border-primary data-[state=active]:bg-transparent"
+              >
+                <PackageIcon className="h-3.5 w-3.5" />
+                Catálogo de Orçamentos ({services.length})
               </TabsTrigger>
               <TabsTrigger
                 value="preview"
@@ -402,7 +497,131 @@ export function SecretaryCustomizer({
             )}
           </TabsContent>
 
-          {/* ABA 2: PROMPT COMPILADO / AVANÇADO */}
+          {/* ABA 2: CATÁLOGO ESTRUTURADO DE SERVIÇOS PARA ORÇAMENTO REAL */}
+          <TabsContent value="catalogo" className="m-0 space-y-5 p-6">
+            <div className="space-y-1">
+              <p className="font-medium text-sm">Catálogo Estruturado de Serviços e Adicionais</p>
+              <p className="text-xs text-muted-foreground">
+                A ferramenta de orçamento da secretária usa exatamente estes itens e valores em Reais para somar propostas sem erro matemático.
+              </p>
+            </div>
+
+            {podeEditar && (
+              <form
+                onSubmit={handleAddService}
+                className="grid grid-cols-1 gap-3 rounded-lg border border-border/60 bg-muted/15 p-4 sm:grid-cols-12"
+              >
+                <div className="sm:col-span-5 space-y-1">
+                  <Label htmlFor="svcName" className="text-xs">Nome do Serviço / Adicional</Label>
+                  <Input
+                    id="svcName"
+                    value={newSvcName}
+                    onChange={(e) => setNewSvcName(e.target.value)}
+                    placeholder="Ex: Ensaio Gestante ou Foto Extra"
+                    required
+                  />
+                </div>
+                <div className="sm:col-span-2 space-y-1">
+                  <Label htmlFor="svcPrice" className="text-xs">Valor (R$)</Label>
+                  <Input
+                    id="svcPrice"
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={newSvcPrice}
+                    onChange={(e) => setNewSvcPrice(e.target.value)}
+                    placeholder="450.00"
+                    required
+                  />
+                </div>
+                <div className="sm:col-span-2 space-y-1">
+                  <Label htmlFor="svcDur" className="text-xs">Duração (min)</Label>
+                  <Input
+                    id="svcDur"
+                    type="number"
+                    min="5"
+                    step="5"
+                    value={newSvcDuration}
+                    onChange={(e) => setNewSvcDuration(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="sm:col-span-3 flex items-end justify-between gap-2">
+                  <label className="flex items-center gap-1.5 text-xs pb-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={newSvcAddon}
+                      onChange={(e) => setNewSvcAddon(e.target.checked)}
+                      className="accent-primary"
+                    />
+                    É adicional?
+                  </label>
+                  <Button type="submit" size="sm" disabled={isPending} className="gap-1">
+                    <PlusIcon className="h-3.5 w-3.5" />
+                    Adicionar
+                  </Button>
+                </div>
+              </form>
+            )}
+
+            {services.length === 0 ? (
+              <p className="rounded-lg border border-dashed p-6 text-center text-xs text-muted-foreground">
+                Nenhum item cadastrado ainda. Adicione seus serviços acima para ativar o cálculo automático exato no WhatsApp.
+              </p>
+            ) : (
+              <div className="divide-y divide-border/60 rounded-lg border border-border/60">
+                {services.map((svc) => (
+                  <div key={svc.id} className="flex flex-wrap items-center justify-between gap-3 p-3.5">
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-2">
+                        <span className={`font-medium text-sm ${!svc.is_active ? "line-through text-muted-foreground" : ""}`}>
+                          {svc.name}
+                        </span>
+                        {svc.is_addon && (
+                          <Badge variant="outline" className="text-[10px]">
+                            Adicional
+                          </Badge>
+                        )}
+                      </div>
+                      <p className="font-mono text-xs text-muted-foreground">
+                        {(svc.price_cents / 100).toLocaleString("pt-BR", {
+                          style: "currency",
+                          currency: "BRL",
+                        })}{" "}
+                        · {svc.duration_minutes} min
+                      </p>
+                    </div>
+                    {podeEditar && (
+                      <div className="flex items-center gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={isPending}
+                          onClick={() => handleToggleService(svc)}
+                          className="h-7 text-xs"
+                        >
+                          {svc.is_active ? "Desativar" : "Ativar"}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          disabled={isPending}
+                          onClick={() => handleRemoveService(svc.id)}
+                          className="h-7 text-xs text-destructive"
+                        >
+                          <Trash2Icon className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </TabsContent>
+
+          {/* ABA 3: PROMPT COMPILADO / AVANÇADO */}
           <TabsContent value="preview" className="m-0 space-y-4 p-6">
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/60 bg-muted/20 p-3">
               <div className="space-y-0.5">

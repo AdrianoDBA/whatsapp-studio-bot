@@ -151,13 +151,18 @@ async function startSession(profileId) {
         session.connectedNumber = null;
 
         try {
+          const statusBody = JSON.stringify({
+            sessionId: profileId,
+            status: 'disconnected'
+          });
+          const statusSig = 'sha256=' + crypto.createHmac('sha256', APP_SECRET).update(statusBody).digest('hex');
           fetch(`${NEXT_WEBHOOK_URL}/status`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              sessionId: profileId,
-              status: 'disconnected'
-            })
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Hub-Signature-256': statusSig
+            },
+            body: statusBody
           }).catch(() => {});
         } catch (e) {}
 
@@ -179,15 +184,20 @@ async function startSession(profileId) {
         console.log(`\n✅ [WHATSAPP CONECTADO] Perfil '${session.apelido}' (${profileId}): +${session.connectedNumber} (LID: ${session.userLid || 'N/A'})`);
 
         try {
+          const statusBody = JSON.stringify({
+            sessionId: profileId,
+            status: 'connected',
+            connectedNumber: session.connectedNumber,
+            lastConnected: session.lastConnected
+          });
+          const statusSig = 'sha256=' + crypto.createHmac('sha256', APP_SECRET).update(statusBody).digest('hex');
           fetch(`${NEXT_WEBHOOK_URL}/status`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              sessionId: profileId,
-              status: 'connected',
-              connectedNumber: session.connectedNumber,
-              lastConnected: session.lastConnected
-            })
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Hub-Signature-256': statusSig
+            },
+            body: statusBody
           }).catch(() => {});
         } catch (e) {}
       }

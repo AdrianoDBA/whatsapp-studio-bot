@@ -77,7 +77,7 @@ const nextConfig: NextConfig = {
    * lib/knowledge/extract/pdf.ts — e é o ÚNICO arquivo do projeto que importa
    * ele, justamente pra o plano B (tirar PDF da lista) ser barato.
    */
-  serverExternalPackages: ["pg", "unpdf"],
+  serverExternalPackages: ["pg", "unpdf", "@huggingface/transformers", "onnxruntime-node"],
   images: {
     remotePatterns: [
       { protocol: "https", hostname: "**.supabase.co" },
