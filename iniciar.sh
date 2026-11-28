@@ -35,11 +35,24 @@ if [ -f "$DIR/logs/worker.supervisor.pid" ]; then
   kill -9 "$(cat "$DIR/logs/worker.supervisor.pid")" 2>/dev/null || true
   rm -f "$DIR/logs/worker.supervisor.pid"
 fi
+if [ -f "$DIR/logs/caffeinate.pid" ]; then
+  kill -9 "$(cat "$DIR/logs/caffeinate.pid")" 2>/dev/null || true
+  rm -f "$DIR/logs/caffeinate.pid"
+fi
 lsof -ti :3000 -ti :5006 | xargs kill -9 2>/dev/null || true
 pkill -f "node.*gateway.js" 2>/dev/null || true
 pkill -f "node.*scripts/worker.mjs" 2>/dev/null || true
 rm -f "$DIR/.next/dev/lock"
 sleep 1
+
+# 3b. Mantém o Mac acordado (evita desconexão do WhatsApp durante operação 24/7)
+if [ "${ATENDEAI_NO_SLEEP:-1}" = "1" ] && command -v caffeinate >/dev/null 2>&1; then
+  nohup caffeinate -dims </dev/null >/dev/null 2>&1 &
+  CAF_PID=$!
+  echo "$CAF_PID" > "$DIR/logs/caffeinate.pid"
+  disown -h "$CAF_PID" 2>/dev/null || disown "$CAF_PID" 2>/dev/null || true
+  echo "☕ Modo 24/7 ativo: caffeinate impedindo suspensão do Mac."
+fi
 
 # 4. Inicia Gateway do WhatsApp com supervisor (auto-restart em caso de queda)
 echo "📱 [2/4] Iniciando Gateway do WhatsApp (porta 5006) com auto-restart..."
@@ -74,15 +87,17 @@ else
   echo "⚠️ WhatsApp Gateway iniciando em segundo plano..."
 fi
 
-# 7. Abre o navegador automaticamente
-(
-  sleep 4
-  if command -v open >/dev/null 2>&1; then
-    open "http://localhost:3000"
-  elif command -v xdg-open >/dev/null 2>&1; then
-    xdg-open "http://localhost:3000"
-  fi
-) &
+# 7. Abre o navegador automaticamente (pula se passar --headless, usado no autostart)
+if [ "${1:-}" != "--headless" ] && [ "${ATENDEAI_HEADLESS:-0}" != "1" ]; then
+  (
+    sleep 4
+    if command -v open >/dev/null 2>&1; then
+      open "http://localhost:3000"
+    elif command -v xdg-open >/dev/null 2>&1; then
+      xdg-open "http://localhost:3000"
+    fi
+  ) &
+fi
 
 echo "🌐 [4/4] Iniciando o Servidor Web Next.js (porta 3000)..."
 echo ""

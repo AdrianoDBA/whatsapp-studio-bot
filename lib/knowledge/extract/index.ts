@@ -9,7 +9,7 @@
  * leigo — porque essa frase vai direto pra `documents.error_message`, que a
  * tela mostra crua pro aluno.
  */
-import type { SniffedMime } from "../mime";
+import { DOCX_MIME, type SniffedMime } from "../mime";
 import { extrairTextoSimples } from "./text";
 
 export type ExtracaoResult =
@@ -17,6 +17,7 @@ export type ExtracaoResult =
   /** `motivo` JÁ em PT-BR leigo: vira `documents.error_message`. */
   | { ok: false; motivo: string };
 
+export { extrairTextoDeDocx } from "./docx";
 export { extrairTextoDePdf } from "./pdf";
 export { extrairTextoSimples } from "./text";
 
@@ -37,6 +38,11 @@ export async function extrairTexto(p: {
     // ele pra imagem.
     const { extrairTextoDePdf } = await import("./pdf");
     return extrairTextoDePdf(p.bytes);
+  }
+
+  if (p.mime === DOCX_MIME) {
+    const { extrairTextoDeDocx } = await import("./docx");
+    return extrairTextoDeDocx(p.bytes);
   }
 
   if (p.textoJaDecodificado !== null) {

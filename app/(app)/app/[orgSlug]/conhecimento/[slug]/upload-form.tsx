@@ -74,8 +74,10 @@ function FormularioDeArquivo({ orgSlug, baseSlug }: { orgSlug: string; baseSlug:
   const router = useRouter();
   const idDoCampo = useId();
   const formRef = useRef<HTMLFormElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
   const [enviando, startEnvio] = useTransition();
   const [nomeEscolhido, setNomeEscolhido] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
 
   function onSubmit(evento: React.FormEvent<HTMLFormElement>) {
     evento.preventDefault();
@@ -95,7 +97,7 @@ function FormularioDeArquivo({ orgSlug, baseSlug }: { orgSlug: string; baseSlug:
       if (resultado.data?.status === "failed") {
         toast.warning("O documento entrou, mas a leitura falhou. Veja o motivo na lista abaixo.");
       } else {
-        toast.success("Documento lido e indexado.");
+        toast.success("Documento enviado para indexação local!");
       }
       formRef.current?.reset();
       setNomeEscolhido(null);
@@ -103,25 +105,48 @@ function FormularioDeArquivo({ orgSlug, baseSlug }: { orgSlug: string; baseSlug:
     });
   }
 
+  function handleDrop(e: React.DragEvent<HTMLLabelElement>) {
+    e.preventDefault();
+    setDragging(false);
+    const firstFile = e.dataTransfer.files?.[0];
+    if (!firstFile || !inputRef.current) return;
+    const dt = new DataTransfer();
+    dt.items.add(firstFile);
+    inputRef.current.files = dt.files;
+    setNomeEscolhido(firstFile.name);
+  }
+
   return (
     <form ref={formRef} onSubmit={onSubmit} className="space-y-4">
       <div className="space-y-1.5">
-        <label className="font-medium text-sm" htmlFor={idDoCampo}>
-          Arquivo
+        <span className="font-medium text-sm">Arquivo (Arraste ou selecione)</span>
+        <label
+          htmlFor={idDoCampo}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragging(true);
+          }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={handleDrop}
+          className={`block cursor-pointer rounded-lg border-2 border-dashed p-4 transition-colors ${
+            dragging ? "border-primary bg-primary/5" : "border-border/70 bg-muted/10"
+          }`}
+        >
+          <input
+            ref={inputRef}
+            id={idDoCampo}
+            type="file"
+            name="arquivo"
+            required
+            accept={KNOWLEDGE_ACCEPT_ATTR}
+            onChange={(e) => setNomeEscolhido(e.target.files?.[0]?.name ?? null)}
+            className="block w-full rounded-lg border border-input bg-transparent p-2 text-sm file:mr-3 file:rounded-md file:border-0 file:bg-secondary file:px-3 file:py-1.5 file:font-medium file:text-secondary-foreground file:text-xs dark:bg-input/30"
+          />
+          <p className="mt-2 text-muted-foreground text-xs">
+            Arraste e solte aqui ou escolha no computador: <strong>PDF, Word (.docx), .txt, .md ou .csv</strong>, até{" "}
+            {tamanhoMaximoLegivel()}. Indexação 100% local e gratuita.
+          </p>
         </label>
-        <input
-          id={idDoCampo}
-          type="file"
-          name="arquivo"
-          required
-          accept={KNOWLEDGE_ACCEPT_ATTR}
-          onChange={(e) => setNomeEscolhido(e.target.files?.[0]?.name ?? null)}
-          className="block w-full rounded-lg border border-input bg-transparent p-2 text-sm file:mr-3 file:rounded-md file:border-0 file:bg-secondary file:px-3 file:py-1.5 file:font-medium file:text-secondary-foreground file:text-xs dark:bg-input/30"
-        />
-        <p className="text-muted-foreground text-xs">
-          PDF, .txt, .md ou .csv, até {tamanhoMaximoLegivel()}. O nome do arquivo vira o título do
-          documento.
-        </p>
       </div>
 
       {nomeEscolhido && (

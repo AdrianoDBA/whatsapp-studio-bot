@@ -63,6 +63,9 @@ const SECURITY_HEADERS = [
 
 const nextConfig: NextConfig = {
   output: "standalone",
+  turbopack: {
+    root: process.cwd(),
+  },
   /**
    * Bibliotecas que o empacotador NÃO deve empacotar — elas são carregadas do
    * jeito normal do Node, quando o app está rodando.
@@ -77,7 +80,7 @@ const nextConfig: NextConfig = {
    * lib/knowledge/extract/pdf.ts — e é o ÚNICO arquivo do projeto que importa
    * ele, justamente pra o plano B (tirar PDF da lista) ser barato.
    */
-  serverExternalPackages: ["pg", "unpdf", "@huggingface/transformers", "onnxruntime-node"],
+  serverExternalPackages: ["pg", "unpdf", "mammoth", "@huggingface/transformers", "onnxruntime-node"],
   images: {
     remotePatterns: [
       { protocol: "https", hostname: "**.supabase.co" },

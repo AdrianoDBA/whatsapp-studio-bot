@@ -1,14 +1,18 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import {
   CalendarIcon,
+  CalendarOffIcon,
   CheckCircle2Icon,
   ClockIcon,
+  DownloadIcon,
   PlusIcon,
   SaveIcon,
+  SearchIcon,
+  Trash2Icon,
   XCircleIcon,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -19,13 +23,16 @@ import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   atualizarStatusReservaAction,
+  criarBloqueioDataAction,
   criarReservaManualAction,
+  removerBloqueioDataAction,
   salvarHorariosFuncionamentoAction,
 } from "@/lib/agenda/actions";
 import type { Tables } from "@/types/supabase";
 
 type Appointment = Tables<"appointments">;
 type Rule = Tables<"availability_rules">;
+type BlockedDate = Tables<"blocked_dates">;
 
 const DAY_NAMES = [
   "Domingo",
@@ -67,10 +74,16 @@ function buildInitialRules(existing: Rule[]): DayRuleForm[] {
   });
 }
 
+function escapeCsvCell(value: string | null | undefined): string {
+  const s = (value ?? "").replace(/"/g, '""').replace(/\r?\n/g, " ");
+  return `"${s}"`;
+}
+
 type Props = {
   orgSlug: string;
   initialAppointments: Appointment[];
   initialRules: Rule[];
+  initialBlockedDates: BlockedDate[];
   podeEditarHorarios: boolean;
 };
 
@@ -78,19 +91,41 @@ export function AgendaClient({
   orgSlug,
   initialAppointments,
   initialRules,
+  initialBlockedDates,
   podeEditarHorarios,
 }: Props) {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
   const [appointments, setAppointments] = useState(initialAppointments);
   const [rules, setRules] = useState<DayRuleForm[]>(() => buildInitialRules(initialRules));
+  const [blockedDates, setBlockedDates] = useState(initialBlockedDates);
 
-  // Form manual reservation
+  // Busca e filtros na agenda
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<string>("all");
+
+  // Formulário reserva manual
   const [clientName, setClientName] = useState("");
   const [clientPhone, setClientPhone] = useState("");
   const [serviceName, setServiceName] = useState("");
   const [scheduledDate, setScheduledDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [scheduledTime, setScheduledTime] = useState("10:00");
+
+  // Formulário bloqueio de data
+  const [blockDate, setBlockDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [blockReason, setBlockReason] = useState("");
+
+  const filteredAppointments = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return appointments.filter((ap) => {
+      if (statusFilter !== "all" && ap.status !== statusFilter) return false;
+      if (q) {
+        const hay = `${ap.protocol} ${ap.client_name} ${ap.client_phone} ${ap.service_name} ${ap.scheduled_date}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [appointments, searchQuery, statusFilter]);
 
   function handleSaveRules() {
     startTransition(async () => {
@@ -142,14 +177,79 @@ export function AgendaClient({
     });
   }
 
+  function handleCreateBlock(e: React.FormEvent) {
+    e.preventDefault();
+    startTransition(async () => {
+      const res = await criarBloqueioDataAction({
+        orgSlug,
+        blockedDate: blockDate,
+        reason: blockReason,
+      });
+      if (!res.ok) {
+        toast.error(res.error || "Erro ao bloquear data.");
+        return;
+      }
+      toast.success(`Data ${blockDate} bloqueada com sucesso!`);
+      setBlockReason("");
+      router.refresh();
+    });
+  }
+
+  function handleRemoveBlock(blockId: string) {
+    startTransition(async () => {
+      const res = await removerBloqueioDataAction({ orgSlug, blockId });
+      if (!res.ok) {
+        toast.error(res.error || "Erro ao remover bloqueio.");
+        return;
+      }
+      setBlockedDates((prev) => prev.filter((b) => b.id !== blockId));
+      toast.success("Bloqueio removido!");
+      router.refresh();
+    });
+  }
+
+  function handleExportCsv() {
+    const header = ["Protocolo", "Cliente", "WhatsApp", "Serviço", "Data", "Hora", "Status"];
+    const rows = filteredAppointments.map((ap) => [
+      escapeCsvCell(ap.protocol),
+      escapeCsvCell(ap.client_name),
+      escapeCsvCell(`+${ap.client_phone}`),
+      escapeCsvCell(ap.service_name),
+      escapeCsvCell(ap.scheduled_date),
+      escapeCsvCell(ap.scheduled_time.slice(0, 5)),
+      escapeCsvCell(ap.status),
+    ]);
+    const csv = [header.join(","), ...rows.map((r) => r.join(","))].join("\n");
+    const blob = new Blob([`\uFEFF${csv}`], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `agenda-${orgSlug}-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
   return (
     <div className="space-y-6">
-      <div className="space-y-1">
-        <span className="label-mono">/ agenda e reservas</span>
-        <h1 className="font-semibold text-3xl tracking-tight">Agenda &amp; Horários</h1>
-        <p className="text-muted-foreground text-sm">
-          Gerencie as reservas feitas pela secretária no WhatsApp e configure os horários disponíveis da empresa.
-        </p>
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div className="space-y-1">
+          <span className="label-mono">/ agenda e reservas</span>
+          <h1 className="font-semibold text-3xl tracking-tight">Agenda, Horários &amp; Bloqueios</h1>
+          <p className="text-muted-foreground text-sm">
+            Gerencie as reservas feitas no WhatsApp, horários de funcionamento, feriados e lembretes automáticos.
+          </p>
+        </div>
+
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={handleExportCsv}
+          disabled={filteredAppointments.length === 0}
+          className="text-xs gap-1.5"
+        >
+          <DownloadIcon className="h-3.5 w-3.5" />
+          Exportar CSV
+        </Button>
       </div>
 
       <Tabs defaultValue="reservas" className="w-full">
@@ -161,6 +261,10 @@ export function AgendaClient({
           <TabsTrigger value="horarios" className="gap-1.5 text-xs">
             <ClockIcon className="h-3.5 w-3.5" />
             Horários de Funcionamento
+          </TabsTrigger>
+          <TabsTrigger value="bloqueios" className="gap-1.5 text-xs">
+            <CalendarOffIcon className="h-3.5 w-3.5" />
+            Bloqueios &amp; Feriados ({blockedDates.length})
           </TabsTrigger>
         </TabsList>
 
@@ -242,16 +346,42 @@ export function AgendaClient({
           {/* Lista de Reservas */}
           <Card className="overflow-hidden">
             <CardHeader className="border-b border-border/60 bg-muted/20 py-3">
-              <CardTitle className="label-mono text-[11px]">Agendamentos Registrados</CardTitle>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <CardTitle className="label-mono text-[11px]">
+                  Agendamentos Registrados ({filteredAppointments.length})
+                </CardTitle>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={statusFilter}
+                    onChange={(e) => setStatusFilter(e.target.value)}
+                    className="h-8 rounded-md border border-input bg-background px-2 text-xs"
+                  >
+                    <option value="all">Todos os status</option>
+                    <option value="confirmed">Confirmado</option>
+                    <option value="pending">Pendente</option>
+                    <option value="completed">Concluído</option>
+                    <option value="cancelled">Cancelado</option>
+                  </select>
+                  <div className="relative w-52">
+                    <SearchIcon className="absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
+                    <Input
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Buscar cliente, data..."
+                      className="h-8 pl-8 text-xs"
+                    />
+                  </div>
+                </div>
+              </div>
             </CardHeader>
             <CardContent className="p-0">
-              {appointments.length === 0 ? (
+              {filteredAppointments.length === 0 ? (
                 <p className="py-12 text-center text-xs text-muted-foreground">
-                  Nenhuma reserva registrada ainda. Quando um cliente agendar pelo WhatsApp, ela aparecerá aqui.
+                  Nenhuma reserva encontrada para esse filtro.
                 </p>
               ) : (
                 <div className="divide-y divide-border/60">
-                  {appointments.map((ap) => (
+                  {filteredAppointments.map((ap) => (
                     <div
                       key={ap.id}
                       className="flex flex-wrap items-center justify-between gap-4 p-4"
@@ -426,6 +556,90 @@ export function AgendaClient({
                   </div>
                 </div>
               ))}
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="bloqueios" className="mt-4 space-y-6">
+          {podeEditarHorarios && (
+            <Card>
+              <CardHeader className="py-4">
+                <CardTitle className="text-sm font-medium flex items-center gap-2">
+                  <CalendarOffIcon className="h-4 w-4 text-amber-500" />
+                  Bloquear Data (Feriado, Folga ou Evento Externo)
+                </CardTitle>
+                <CardDescription className="text-xs">
+                  Datas bloqueadas nunca são oferecidas nem reservadas pela secretária no WhatsApp.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <form onSubmit={handleCreateBlock} className="grid grid-cols-1 gap-3 sm:grid-cols-6">
+                  <div className="space-y-1 sm:col-span-2">
+                    <Label htmlFor="blkDate" className="text-xs">Data</Label>
+                    <Input
+                      id="blkDate"
+                      type="date"
+                      value={blockDate}
+                      onChange={(e) => setBlockDate(e.target.value)}
+                      required
+                    />
+                  </div>
+                  <div className="space-y-1 sm:col-span-3">
+                    <Label htmlFor="blkReason" className="text-xs">Motivo (opcional)</Label>
+                    <Input
+                      id="blkReason"
+                      value={blockReason}
+                      onChange={(e) => setBlockReason(e.target.value)}
+                      placeholder="Ex: Feriado Nacional, Casamento Externo..."
+                    />
+                  </div>
+                  <div className="flex items-end">
+                    <Button type="submit" disabled={isPending} className="w-full h-9">
+                      Bloquear
+                    </Button>
+                  </div>
+                </form>
+              </CardContent>
+            </Card>
+          )}
+
+          <Card className="overflow-hidden">
+            <CardHeader className="border-b border-border/60 bg-muted/20 py-3">
+              <CardTitle className="label-mono text-[11px]">
+                Datas Bloqueadas ({blockedDates.length})
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="p-0">
+              {blockedDates.length === 0 ? (
+                <p className="py-12 text-center text-xs text-muted-foreground">
+                  Nenhuma data específica bloqueada.
+                </p>
+              ) : (
+                <div className="divide-y divide-border/60">
+                  {blockedDates.map((b) => (
+                    <div key={b.id} className="flex items-center justify-between gap-4 p-4">
+                      <div>
+                        <p className="font-mono text-sm font-medium">{b.blocked_date}</p>
+                        <p className="text-xs text-muted-foreground">
+                          {b.reason || "Dia sem atendimento"}
+                        </p>
+                      </div>
+                      {podeEditarHorarios && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={isPending}
+                          onClick={() => handleRemoveBlock(b.id)}
+                          className="h-7 text-xs gap-1 text-destructive"
+                        >
+                          <Trash2Icon className="h-3.5 w-3.5" />
+                          Liberar
+                        </Button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </CardContent>
           </Card>
         </TabsContent>

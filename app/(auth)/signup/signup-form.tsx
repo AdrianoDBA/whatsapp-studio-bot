@@ -2,7 +2,7 @@
 
 import { zodResolver } from "@hookform/resolvers/zod";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useState, useTransition } from "react";
 import { FormProvider, useForm } from "react-hook-form";
 import { toast } from "sonner";
@@ -11,7 +11,8 @@ import { Button } from "@/components/ui/button";
 import { signUpAction } from "@/lib/auth/actions";
 import { type SignUpFormInput, signUpFormSchema } from "@/lib/auth/schemas";
 
-export function SignUpForm() {
+export function SignUpForm({ localMailpitUrl = null }: { localMailpitUrl?: string | null }) {
+  const router = useRouter();
   const searchParams = useSearchParams();
   // `invite`/`token` são nomes antigos: convites já enviados continuam valendo.
   const legado = searchParams.get("invite") ?? searchParams.get("token");
@@ -37,15 +38,37 @@ export function SignUpForm() {
         toast.error(result.error);
         return;
       }
+      if (result.data?.autoConfirmed) {
+        toast.success("Conta criada! Entrando...");
+        router.push(destino ?? "/onboarding");
+        router.refresh();
+        return;
+      }
       setSent(true);
     });
   }
 
   if (sent) {
     return (
-      <div className="rounded-md border border-border bg-card p-4 text-center text-sm">
+      <div className="rounded-md border border-border bg-card p-4 text-center text-sm space-y-2">
         <p className="font-medium">Confira seu email!</p>
-        <p className="mt-1 text-muted-foreground">Enviamos um link de confirmação para você.</p>
+        <p className="text-muted-foreground text-xs">
+          Se esse email for novo e exigir confirmação, enviamos um link de acesso. Caso já exista conta,
+          faça login ou recupere sua senha.
+        </p>
+        {localMailpitUrl && (
+          <p className="pt-1 text-xs">
+            Modo local ativo:{" "}
+            <a
+              href={localMailpitUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="text-primary font-medium underline"
+            >
+              Abrir caixa de emails local (Mailpit)
+            </a>
+          </p>
+        )}
       </div>
     );
   }

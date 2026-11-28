@@ -71,11 +71,14 @@ export const consultarDisponibilidade = defineTool({
       }
     }
 
-    const { data: booked, error: bookedErr } = await ctx.db
-      .from("appointments")
-      .select()
-      .in("scheduled_date", datesToCheck)
-      .in("status", ["confirmed", "pending"]);
+    const [{ data: booked, error: bookedErr }, { data: blockedRows }] = await Promise.all([
+      ctx.db
+        .from("appointments")
+        .select()
+        .in("scheduled_date", datesToCheck)
+        .in("status", ["confirmed", "pending"]),
+      ctx.db.from("blocked_dates").select().in("blocked_date", datesToCheck),
+    ]);
 
     if (bookedErr) {
       return falhaDeFerramenta("Não consegui verificar as reservas já marcadas na agenda.");
@@ -83,9 +86,15 @@ export const consultarDisponibilidade = defineTool({
 
     const rulesList = rules ?? [];
     const bookedList = booked ?? [];
+    const blockedList = blockedRows ?? [];
 
     const freeSlots: string[] = [];
     for (const dateStr of datesToCheck) {
+      const blocked = blockedList.find((b) => b.blocked_date === dateStr);
+      if (blocked) {
+        continue;
+      }
+
       const dow = getDayOfWeekBrazil(dateStr);
       const dayRule = rulesList.find((r) => r.day_of_week === dow);
 
@@ -116,12 +125,17 @@ export const consultarDisponibilidade = defineTool({
     }
 
     if (freeSlots.length === 0) {
+      const explicitBlock = input.data
+        ? blockedList.find((b) => b.blocked_date === baseDateStr)
+        : undefined;
       return {
         status: "lotado",
         data_referencia: baseDateStr,
         horarios_livres: [],
-        instrucao:
-          "Não há horários livres nessas datas. Pergunte se o cliente gostaria de consultar outra data ou fale com um atendente humano.",
+        motivo_bloqueio: explicitBlock?.reason ?? null,
+        instrucao: explicitBlock
+          ? `A data ${baseDateStr} está bloqueada${explicitBlock.reason ? ` (${explicitBlock.reason})` : ""}. Ofereça outra data ao cliente.`
+          : "Não há horários livres nessas datas. Pergunte se o cliente gostaria de consultar outra data ou fale com um atendente humano.",
       };
     }
 

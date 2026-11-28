@@ -35,7 +35,9 @@ async function padLatency(startedAt: number): Promise<void> {
   }
 }
 
-export async function signUpAction(input: SignUpInput): Promise<ActionResult> {
+export async function signUpAction(
+  input: SignUpInput,
+): Promise<ActionResult<{ autoConfirmed: boolean }>> {
   const startedAt = Date.now();
 
   const parsed = signUpSchema.safeParse(input);
@@ -51,7 +53,7 @@ export async function signUpAction(input: SignUpInput): Promise<ActionResult> {
   const destino = safeNext(input.next, appUrl);
 
   const supabase = await createClient();
-  const { error } = await supabase.auth.signUp({
+  const { data, error } = await supabase.auth.signUp({
     email: parsed.data.email,
     password: parsed.data.password,
     options: {
@@ -70,14 +72,14 @@ export async function signUpAction(input: SignUpInput): Promise<ActionResult> {
       // estranhos se um email já tem conta aqui. Não logamos também, senão o
       // log enche de linha sobre gente que só tentou entrar duas vezes.
       await padLatency(startedAt);
-      return { ok: true };
+      return { ok: true, data: { autoConfirmed: false } };
     }
     logError("auth.signUp", error);
     await padLatency(startedAt);
     return { ok: false, error: traduzirErroSupabase(error.message) };
   }
   await padLatency(startedAt);
-  return { ok: true };
+  return { ok: true, data: { autoConfirmed: Boolean(data?.session) } };
 }
 
 export async function signInAction(input: SignInInput): Promise<ActionResult> {

@@ -10,6 +10,7 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  DOCX_MIME,
   KNOWLEDGE_ACCEPTED_MIMES,
   KNOWLEDGE_MAX_BYTES,
   sniffKnowledgeBytes,
@@ -56,14 +57,26 @@ describe("sniffKnowledgeBytes — o conteúdo decide", () => {
   });
 
   it("RECUSA binário renomeado pra .txt (byte zero no meio)", () => {
-    // Um .docx, um .xlsx e um .png têm byte zero. Nenhum arquivo de texto
-    // UTF-8 legítimo tem.
+    // Um .xlsx e um .png têm byte zero (e não possuem word/document.xml).
     const binario = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x00, 0x00, 0x41, 0x42]);
     const r = sniffKnowledgeBytes(binario, "planilha.txt");
     expect(r.ok).toBe(false);
     if (r.ok) return;
-    expect(r.motivo).toMatch(/PDF e arquivo de texto/i);
+    expect(r.motivo).toMatch(/PDF/i);
     expect(r.motivo).toMatch(/exporte como PDF/i);
+  });
+
+  it("reconhece arquivo Word (.docx) pela assinatura ZIP + word/document.xml", () => {
+    const marker = new TextEncoder().encode("word/document.xml");
+    const fakeDocx = new Uint8Array(32 + marker.length);
+    fakeDocx.set([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x06, 0x00], 0);
+    fakeDocx.set(marker, 16);
+    const r = sniffKnowledgeBytes(fakeDocx, "catalogo.docx");
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.mime).toBe(DOCX_MIME);
+    expect(r.ext).toBe("docx");
+    expect(r.texto).toBeNull();
   });
 
   it("RECUSA sequência UTF-8 inválida em vez de virar '?' caladamente", () => {
@@ -136,11 +149,12 @@ describe("sniffKnowledgeBytes — o conteúdo decide", () => {
     expect(r.motivo).toContain(tamanhoMaximoLegivel());
   });
 
-  it("a lista de tipos aceitos é a MESMA do bucket (4 tipos, sem surpresa)", () => {
+  it("a lista de tipos aceitos é a MESMA do bucket (5 tipos, sem surpresa)", () => {
     // Divergir da `allowed_mime_types` do bucket faz o Storage recusar o envio
     // sozinho — com um erro que não é em português.
     expect([...KNOWLEDGE_ACCEPTED_MIMES]).toEqual([
       "application/pdf",
+      DOCX_MIME,
       "text/plain",
       "text/markdown",
       "text/csv",

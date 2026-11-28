@@ -71,6 +71,21 @@ describe("Ferramentas Reais da Secretária", () => {
     expect(out.horarios_livres).toContain("2026-11-30 às 11:00");
   });
 
+  it("consultarDisponibilidade ignora datas bloqueadas em blocked_dates", async () => {
+    const ctx = mockToolContext({
+      availability_rules: [
+        { day_of_week: 1, is_active: true, start_time: "09:00:00", end_time: "12:00:00", slot_duration_minutes: 60 },
+      ],
+      blocked_dates: [{ blocked_date: "2026-11-30", reason: "Feriado Local" }],
+      appointments: [],
+    });
+
+    const out = (await consultarDisponibilidade.run({ data: "2026-11-30" }, ctx)) as any;
+    expect(out.status).toBe("lotado");
+    expect(out.horarios_livres).toEqual([]);
+    expect(out.motivo_bloqueio).toBe("Feriado Local");
+  });
+
   it("reservarHorario impede conflito quando horário já existe", async () => {
     const ctx = mockToolContext({
       appointments: [{ scheduled_date: "2026-11-30", scheduled_time: "14:00:00", status: "confirmed" }],

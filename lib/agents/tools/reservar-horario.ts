@@ -19,12 +19,23 @@ export const reservarHorario = defineTool({
   execute: async (input, ctx) => {
     const timeNormalized = `${input.horario}:00`;
 
-    // Verifica conflito no mesmo dia e horário
-    const { data: conflitos, error: errBusca } = await ctx.db
-      .from("appointments")
-      .select()
-      .eq("scheduled_date", input.data)
-      .in("status", ["confirmed", "pending"]);
+    // Verifica bloqueio de data e conflito no mesmo dia e horário
+    const [{ data: blockedRows }, { data: conflitos, error: errBusca }] = await Promise.all([
+      ctx.db.from("blocked_dates").select().eq("blocked_date", input.data),
+      ctx.db
+        .from("appointments")
+        .select()
+        .eq("scheduled_date", input.data)
+        .in("status", ["confirmed", "pending"]),
+    ]);
+
+    const firstBlock = blockedRows?.[0];
+    if (firstBlock) {
+      const reason = firstBlock.reason;
+      return falhaDeFerramenta(
+        `A data ${input.data} está bloqueada na agenda${reason ? ` (${reason})` : ""}. Use consultar-disponibilidade para oferecer outro dia.`,
+      );
+    }
 
     if (errBusca) {
       return falhaDeFerramenta("Não consegui verificar a agenda antes de salvar a reserva.");

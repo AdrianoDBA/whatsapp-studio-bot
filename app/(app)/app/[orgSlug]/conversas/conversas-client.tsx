@@ -1,16 +1,21 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import {
+  BellIcon,
+  BellOffIcon,
   BotIcon,
   CheckCircle2Icon,
+  DownloadIcon,
   ExternalLinkIcon,
   MessageSquareIcon,
   PauseCircleIcon,
   PlayCircleIcon,
+  SaveIcon,
+  SearchIcon,
   SendIcon,
   UserCheckIcon,
   UserIcon,
@@ -21,13 +26,57 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import {
   alternarPausaContatoAction,
+  atualizarLeadCrmAction,
   enviarMensagemManualAction,
   resolverTransbordoAction,
 } from "@/lib/whatsapp/conversations-actions";
+import { LEAD_STAGES, type LeadStage } from "@/lib/whatsapp/conversations-schema";
 import type { Tables } from "@/types/supabase";
 
 type Conversation = Tables<"whatsapp_conversations">;
 type Message = Tables<"whatsapp_messages">;
+
+const LEAD_STAGE_LABEL: Record<LeadStage, string> = {
+  novo: "Novo",
+  orcamento: "Orçamento",
+  agendado: "Agendado",
+  concluido: "Concluído",
+  perdido: "Perdido",
+};
+
+const LEAD_STAGE_STYLE: Record<LeadStage, string> = {
+  novo: "border-sky-500/40 text-sky-600",
+  orcamento: "border-amber-500/40 text-amber-600",
+  agendado: "border-emerald-500/40 text-emerald-600",
+  concluido: "border-primary/40 text-primary",
+  perdido: "border-muted-foreground/40 text-muted-foreground",
+};
+
+function playHandoffAlertSound() {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(880, ctx.currentTime);
+    osc.frequency.setValueAtTime(1046.5, ctx.currentTime + 0.12);
+    gain.gain.setValueAtTime(0.08, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.36);
+  } catch {
+    // Ignore browser audio autoplay restrictions
+  }
+}
+
+function escapeCsvCell(value: string | null | undefined): string {
+  const s = (value ?? "").replace(/"/g, '""').replace(/\r?\n/g, " ");
+  return `"${s}"`;
+}
 
 type Props = {
   orgSlug: string;
@@ -47,23 +96,94 @@ export function ConversasClient({
     initialConversations[0]?.id ?? null,
   );
   const [filter, setFilter] = useState<"all" | "handoff" | "paused">("all");
+  const [stageFilter, setStageFilter] = useState<LeadStage | "all">("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [liveOk, setLiveOk] = useState(true);
   const [replyText, setReplyText] = useState("");
+  const [leadNotesDraft, setLeadNotesDraft] = useState("");
   const [isPending, startTransition] = useTransition();
 
+  const knownHandoffsRef = useRef<Set<string>>(
+    new Set(initialConversations.filter((c) => c.handoff_status === "requested").map((c) => c.id)),
+  );
+
+  const pollInbox = useCallback(async () => {
+    if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+      return;
+    }
+    try {
+      const res = await fetch(`/api/whatsapp/inbox?orgSlug=${encodeURIComponent(orgSlug)}`, {
+        cache: "no-store",
+      });
+      if (!res.ok) {
+        setLiveOk(false);
+        return;
+      }
+      const data = (await res.json()) as {
+        ok?: boolean;
+        conversations?: Conversation[];
+        messages?: Message[];
+      };
+      if (!data.ok || !data.conversations || !data.messages) return;
+      setLiveOk(true);
+
+      const newHandoffs = data.conversations.filter(
+        (c) => c.handoff_status === "requested" && !knownHandoffsRef.current.has(c.id),
+      );
+      const firstHandoff = newHandoffs[0];
+      if (firstHandoff) {
+        for (const h of newHandoffs) {
+          knownHandoffsRef.current.add(h.id);
+        }
+        if (soundEnabled) playHandoffAlertSound();
+        toast.info(
+          `${firstHandoff.contact_name || firstHandoff.contact_phone} pediu atendimento humano!`,
+        );
+      }
+
+      setConversations(data.conversations);
+      setMessages(data.messages);
+    } catch {
+      setLiveOk(false);
+    }
+  }, [orgSlug, soundEnabled]);
+
+  useEffect(() => {
+    const id = setInterval(() => {
+      void pollInbox();
+    }, 3500);
+    return () => clearInterval(id);
+  }, [pollInbox]);
+
   const filteredConversations = useMemo(() => {
-    if (filter === "handoff") {
-      return conversations.filter((c) => c.handoff_status === "requested" || c.handoff_status === "in_progress");
-    }
-    if (filter === "paused") {
-      return conversations.filter((c) => c.bot_paused);
-    }
-    return conversations;
-  }, [conversations, filter]);
+    const q = searchQuery.trim().toLowerCase();
+    return conversations.filter((c) => {
+      if (filter === "handoff" && c.handoff_status !== "requested" && c.handoff_status !== "in_progress") {
+        return false;
+      }
+      if (filter === "paused" && !c.bot_paused) {
+        return false;
+      }
+      if (stageFilter !== "all" && c.lead_stage !== stageFilter) {
+        return false;
+      }
+      if (q) {
+        const hay = `${c.contact_name ?? ""} ${c.contact_phone} ${c.last_message_preview ?? ""} ${c.lead_notes ?? ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [conversations, filter, stageFilter, searchQuery]);
 
   const activeConversation = useMemo(
     () => conversations.find((c) => c.id === selectedId) ?? filteredConversations[0] ?? null,
     [conversations, filteredConversations, selectedId],
   );
+
+  useEffect(() => {
+    setLeadNotesDraft(activeConversation?.lead_notes ?? "");
+  }, [activeConversation?.lead_notes]);
 
   const activeMessages = useMemo(() => {
     if (!activeConversation) return [];
@@ -127,6 +247,50 @@ export function ConversasClient({
     });
   }
 
+  function handleSaveLeadCrm(conv: Conversation, nextStage: LeadStage, notes: string) {
+    startTransition(async () => {
+      const res = await atualizarLeadCrmAction({
+        orgSlug,
+        conversationId: conv.id,
+        leadStage: nextStage,
+        leadNotes: notes,
+      });
+      if (!res.ok) {
+        toast.error(res.error || "Erro ao atualizar CRM do lead.");
+        return;
+      }
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === conv.id
+            ? { ...c, lead_stage: nextStage, lead_notes: notes.trim() || null }
+            : c,
+        ),
+      );
+      toast.success("Funil e anotações do lead atualizados!");
+    });
+  }
+
+  function handleExportCsv() {
+    const header = ["Nome", "Telefone", "Estágio", "Bot Pausado", "Transbordo", "Última Mensagem", "Anotações"];
+    const rows = filteredConversations.map((c) => [
+      escapeCsvCell(c.contact_name || c.contact_phone),
+      escapeCsvCell(`+${c.contact_phone}`),
+      escapeCsvCell(LEAD_STAGE_LABEL[(c.lead_stage as LeadStage) || "novo"] ?? c.lead_stage),
+      escapeCsvCell(c.bot_paused ? "Sim" : "Não"),
+      escapeCsvCell(c.handoff_status),
+      escapeCsvCell(c.last_message_preview),
+      escapeCsvCell(c.lead_notes),
+    ]);
+    const csv = [header.join(","), ...rows.map((r) => r.join(","))].join("\n");
+    const blob = new Blob([`\uFEFF${csv}`], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `leads-whatsapp-${orgSlug}-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
   function handleSendReply(e: React.FormEvent) {
     e.preventDefault();
     if (!activeConversation || !replyText.trim()) return;
@@ -177,13 +341,49 @@ export function ConversasClient({
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="space-y-1">
-          <span className="label-mono">/ conversas whatsapp</span>
-          <h1 className="font-semibold text-3xl tracking-tight">Conversas &amp; Transbordo</h1>
+          <div className="flex items-center gap-2">
+            <span className="label-mono">/ conversas whatsapp</span>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-muted/40 px-2 py-0.5 text-[10px] font-medium">
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  liveOk ? "bg-emerald-500 animate-pulse" : "bg-amber-500"
+                }`}
+              />
+              {liveOk ? "Ao vivo" : "Reconectando"}
+            </span>
+          </div>
+          <h1 className="font-semibold text-3xl tracking-tight">Conversas, Transbordo &amp; CRM</h1>
           <p className="text-muted-foreground text-sm">
-            Acompanhe atendimentos em tempo real, pause a IA por contato específico e responda manualmente.
+            Atendimento em tempo real, transcrição automática de áudio/imagem, funil de leads e controle humano.
           </p>
         </div>
 
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setSoundEnabled((v) => !v)}
+            className="text-xs gap-1.5"
+            title="Alternar alerta sonoro quando um cliente pedir atendente humano"
+          >
+            {soundEnabled ? <BellIcon className="h-3.5 w-3.5" /> : <BellOffIcon className="h-3.5 w-3.5" />}
+            {soundEnabled ? "Som ativo" : "Mudo"}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={handleExportCsv}
+            disabled={filteredConversations.length === 0}
+            className="text-xs gap-1.5"
+          >
+            <DownloadIcon className="h-3.5 w-3.5" />
+            Exportar CSV
+          </Button>
+        </div>
+      </div>
+
+      {/* Filtros & Busca Mini-CRM */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1.5">
           <Button
             size="sm"
@@ -212,6 +412,30 @@ export function ConversasClient({
             Bot Pausado ({conversations.filter((c) => c.bot_paused).length})
           </Button>
         </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={stageFilter}
+            onChange={(e) => setStageFilter(e.target.value as LeadStage | "all")}
+            className="h-8 rounded-md border border-input bg-background px-2.5 text-xs"
+          >
+            <option value="all">Todos os estágios</option>
+            {LEAD_STAGES.map((st) => (
+              <option key={st} value={st}>
+                {LEAD_STAGE_LABEL[st]}
+              </option>
+            ))}
+          </select>
+          <div className="relative w-56">
+            <SearchIcon className="absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
+            <Input
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Buscar nome, telefone..."
+              className="h-8 pl-8 text-xs"
+            />
+          </div>
+        </div>
       </div>
 
       {conversations.length === 0 ? (
@@ -220,8 +444,8 @@ export function ConversasClient({
             <MessageSquareIcon className="h-10 w-10 text-muted-foreground/40" />
             <p className="font-medium text-sm">Nenhuma conversa recebida no WhatsApp ainda</p>
             <p className="max-w-md text-xs text-muted-foreground">
-              Assim que um cliente enviar mensagem para o número conectado, o histórico completo,
-              a memória da IA e o controle individual de pausa aparecerão aqui.
+              Assim que um cliente enviar texto, áudio ou foto para o número conectado, a conversa
+              aparecerá aqui automaticamente em tempo real.
             </p>
           </CardContent>
         </Card>
@@ -232,9 +456,10 @@ export function ConversasClient({
             <CardHeader className="border-b border-border/60 bg-muted/20 py-3">
               <CardTitle className="label-mono text-[11px]">Contatos ({filteredConversations.length})</CardTitle>
             </CardHeader>
-            <CardContent className="p-0 max-h-[600px] overflow-y-auto divide-y divide-border/50">
+            <CardContent className="p-0 max-h-[620px] overflow-y-auto divide-y divide-border/50">
               {filteredConversations.map((conv) => {
                 const isSelected = activeConversation?.id === conv.id;
+                const stage = ((conv.lead_stage as LeadStage) || "novo") as LeadStage;
                 return (
                   <button
                     key={conv.id}
@@ -254,6 +479,12 @@ export function ConversasClient({
                         </p>
                       </div>
                       <div className="flex flex-col items-end gap-1 shrink-0">
+                        <Badge
+                          variant="outline"
+                          className={`text-[10px] ${LEAD_STAGE_STYLE[stage] ?? ""}`}
+                        >
+                          {LEAD_STAGE_LABEL[stage] ?? stage}
+                        </Badge>
                         {conv.handoff_status === "requested" && (
                           <Badge variant="destructive" className="text-[10px]">
                             Transbordo
@@ -281,7 +512,7 @@ export function ConversasClient({
           <Card className="lg:col-span-8 flex flex-col overflow-hidden">
             {activeConversation ? (
               <>
-                <CardHeader className="border-b border-border/60 bg-muted/20 py-3">
+                <CardHeader className="border-b border-border/60 bg-muted/20 py-3 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <CardTitle className="text-base">
@@ -329,9 +560,54 @@ export function ConversasClient({
                       </Button>
                     </div>
                   </div>
+
+                  {/* Mini-CRM inline: estágio do lead + notas rápidas */}
+                  <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-border/40">
+                    <span className="text-[11px] font-medium text-muted-foreground">Funil:</span>
+                    <select
+                      value={activeConversation.lead_stage || "novo"}
+                      disabled={isPending}
+                      onChange={(e) =>
+                        handleSaveLeadCrm(
+                          activeConversation,
+                          e.target.value as LeadStage,
+                          leadNotesDraft,
+                        )
+                      }
+                      className="h-7 rounded-md border border-input bg-background px-2 text-xs"
+                    >
+                      {LEAD_STAGES.map((st) => (
+                        <option key={st} value={st}>
+                          {LEAD_STAGE_LABEL[st]}
+                        </option>
+                      ))}
+                    </select>
+                    <Input
+                      value={leadNotesDraft}
+                      onChange={(e) => setLeadNotesDraft(e.target.value)}
+                      placeholder="Anotação rápida do lead (ex: quer ensaio dia 15)..."
+                      className="h-7 flex-1 min-w-[200px] text-xs"
+                    />
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={isPending}
+                      onClick={() =>
+                        handleSaveLeadCrm(
+                          activeConversation,
+                          (activeConversation.lead_stage as LeadStage) || "novo",
+                          leadNotesDraft,
+                        )
+                      }
+                      className="h-7 px-2.5 text-xs gap-1"
+                    >
+                      <SaveIcon className="h-3 w-3" />
+                      Salvar nota
+                    </Button>
+                  </div>
                 </CardHeader>
 
-                <CardContent className="flex-1 p-4 space-y-3 max-h-[460px] overflow-y-auto bg-muted/5">
+                <CardContent className="flex-1 p-4 space-y-3 max-h-[420px] overflow-y-auto bg-muted/5">
                   {activeMessages.length === 0 ? (
                     <p className="py-12 text-center text-xs text-muted-foreground">
                       Nenhuma mensagem registrada nesta conversa.

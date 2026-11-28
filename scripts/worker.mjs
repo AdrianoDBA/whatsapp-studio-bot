@@ -46,6 +46,8 @@ const TRABALHOS_AO_MESMO_TEMPO = 1;
 const PAUSA_COM_FILA_VAZIA_MS = 2_000;
 /** De quanto em quanto tempo ele olha os agendamentos vencidos. */
 const INTERVALO_DOS_AGENDAMENTOS_MS = 20_000;
+/** De quanto em quanto tempo ele verifica lembretes 24h/2h e follow-up no WhatsApp. */
+const INTERVALO_ROTINAS_WHATSAPP_MS = 300_000;
 /** De quanto em quanto tempo ele recolhe trabalho preso. */
 const INTERVALO_DA_FAXINA_MS = 60_000;
 /** Quanto tempo ele espera a resposta do site antes de desistir daquele pedido. */
@@ -242,9 +244,43 @@ async function faxina(pool) {
   if (a > 0 || b > 0) log(`faxina: ${a} trabalho(s) e ${b} execução(ões) recolhidos.`);
 }
 
+async function rodarRotinasWhatsApp() {
+  const porta = process.env.PORT && process.env.PORT.trim() !== "" ? process.env.PORT.trim() : "3000";
+  const endereco = `http://127.0.0.1:${porta}/api/internal/whatsapp-routines`;
+  const momento = Date.now();
+  const segredo = derivarSegredoInterno(process.env.ENCRYPTION_KEY);
+  const assinatura = assinarChamada(segredo, "whatsapp-routines", APELIDO, momento);
+
+  try {
+    const res = await fetch(endereco, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-job-signature": assinatura,
+        "x-job-ts": String(momento),
+        "x-worker-id": APELIDO,
+      },
+      body: "{}",
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (res.ok) {
+      const json = await res.json().catch(() => null);
+      const s = json?.stats;
+      if (s && (s.reminders24h > 0 || s.reminders2h > 0 || s.followups > 0)) {
+        log(
+          `rotinas WhatsApp: ${s.reminders24h} lembrete(s) 24h, ${s.reminders2h} lembrete(s) 2h, ${s.followups} follow-up(s).`,
+        );
+      }
+    }
+  } catch {
+    // O site pode estar reiniciando; na próxima volta tenta de novo.
+  }
+}
+
 async function laco(pool) {
   let proximoAgendamento = 0;
   let proximaFaxina = Date.now() + INTERVALO_DA_FAXINA_MS;
+  let proximaRotinaWhatsApp = Date.now() + 15_000;
 
   while (!parando) {
     baterPonto();
@@ -255,6 +291,11 @@ async function laco(pool) {
       if (agora >= proximoAgendamento) {
         proximoAgendamento = agora + INTERVALO_DOS_AGENDAMENTOS_MS;
         await enfileirarAgendamentos(pool);
+      }
+
+      if (agora >= proximaRotinaWhatsApp) {
+        proximaRotinaWhatsApp = agora + INTERVALO_ROTINAS_WHATSAPP_MS;
+        await rodarRotinasWhatsApp();
       }
 
       if (agora >= proximaFaxina) {

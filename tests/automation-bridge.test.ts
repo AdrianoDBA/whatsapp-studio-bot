@@ -51,6 +51,7 @@ describe("as listas fechadas", () => {
       "appointments",
       "automation_usage",
       "availability_rules",
+      "blocked_dates",
       "document_chunks",
       "documents",
       "invitations",

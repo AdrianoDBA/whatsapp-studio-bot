@@ -146,6 +146,16 @@ function criarAcessos(supabase: SupabaseClient<Database>, organizationId: string
       delete: () =>
         supabase.from("automation_usage").delete().eq("organization_id", organizationId),
     },
+    blocked_dates: {
+      select: () =>
+        supabase.from("blocked_dates").select("*").eq("organization_id", organizationId),
+      insert: (values: Omit<TablesInsert<"blocked_dates">, "organization_id">) =>
+        supabase.from("blocked_dates").insert({ ...values, organization_id: organizationId }),
+      update: (patch: Omit<TablesUpdate<"blocked_dates">, "organization_id">) =>
+        supabase.from("blocked_dates").update(patch).eq("organization_id", organizationId),
+      delete: () =>
+        supabase.from("blocked_dates").delete().eq("organization_id", organizationId),
+    },
     /**
      * ⚠️ ATENÇÃO: `select()` TRAZ A COLUNA `embedding` INTEIRA — são 1536
      * números, uns 20 KB POR LINHA. Cinco linhas já passam de 100 KB, e o teto

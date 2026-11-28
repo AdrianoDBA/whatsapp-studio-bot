@@ -243,6 +243,8 @@ export type Database = {
           notes: string | null;
           organization_id: string;
           protocol: string;
+          reminder_24h_sent_at: string | null;
+          reminder_2h_sent_at: string | null;
           scheduled_date: string;
           scheduled_time: string;
           service_name: string;
@@ -259,6 +261,8 @@ export type Database = {
           notes?: string | null;
           organization_id: string;
           protocol: string;
+          reminder_24h_sent_at?: string | null;
+          reminder_2h_sent_at?: string | null;
           scheduled_date: string;
           scheduled_time: string;
           service_name?: string;
@@ -275,6 +279,8 @@ export type Database = {
           notes?: string | null;
           organization_id?: string;
           protocol?: string;
+          reminder_24h_sent_at?: string | null;
+          reminder_2h_sent_at?: string | null;
           scheduled_date?: string;
           scheduled_time?: string;
           service_name?: string;
@@ -361,6 +367,38 @@ export type Database = {
         Relationships: [
           {
             foreignKeyName: "availability_rules_organization_id_fkey";
+            columns: ["organization_id"];
+            isOneToOne: false;
+            referencedRelation: "organizations";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      blocked_dates: {
+        Row: {
+          blocked_date: string;
+          created_at: string;
+          id: string;
+          organization_id: string;
+          reason: string | null;
+        };
+        Insert: {
+          blocked_date: string;
+          created_at?: string;
+          id?: string;
+          organization_id: string;
+          reason?: string | null;
+        };
+        Update: {
+          blocked_date?: string;
+          created_at?: string;
+          id?: string;
+          organization_id?: string;
+          reason?: string | null;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "blocked_dates_organization_id_fkey";
             columns: ["organization_id"];
             isOneToOne: false;
             referencedRelation: "organizations";
@@ -1334,12 +1372,15 @@ export type Database = {
           contact_name: string | null;
           contact_phone: string;
           created_at: string;
+          followup_sent_at: string | null;
           handoff_reason: string | null;
           handoff_requested_at: string | null;
           handoff_status: string;
           id: string;
           last_message_at: string;
           last_message_preview: string | null;
+          lead_notes: string | null;
+          lead_stage: string;
           organization_id: string;
           unread_count: number;
           updated_at: string;
@@ -1350,12 +1391,15 @@ export type Database = {
           contact_name?: string | null;
           contact_phone: string;
           created_at?: string;
+          followup_sent_at?: string | null;
           handoff_reason?: string | null;
           handoff_requested_at?: string | null;
           handoff_status?: string;
           id?: string;
           last_message_at?: string;
           last_message_preview?: string | null;
+          lead_notes?: string | null;
+          lead_stage?: string;
           organization_id: string;
           unread_count?: number;
           updated_at?: string;
@@ -1366,12 +1410,15 @@ export type Database = {
           contact_name?: string | null;
           contact_phone?: string;
           created_at?: string;
+          followup_sent_at?: string | null;
           handoff_reason?: string | null;
           handoff_requested_at?: string | null;
           handoff_status?: string;
           id?: string;
           last_message_at?: string;
           last_message_preview?: string | null;
+          lead_notes?: string | null;
+          lead_stage?: string;
           organization_id?: string;
           unread_count?: number;
           updated_at?: string;
@@ -1388,6 +1435,8 @@ export type Database = {
       };
       whatsapp_instances: {
         Row: {
+          auto_followup_enabled: boolean;
+          auto_reminders_enabled: boolean;
           bot_enabled: boolean;
           cloud_access_token: string | null;
           cloud_phone_number_id: string | null;
@@ -1408,6 +1457,8 @@ export type Database = {
           updated_at: string;
         };
         Insert: {
+          auto_followup_enabled?: boolean;
+          auto_reminders_enabled?: boolean;
           bot_enabled?: boolean;
           cloud_access_token?: string | null;
           cloud_phone_number_id?: string | null;
@@ -1428,6 +1479,8 @@ export type Database = {
           updated_at?: string;
         };
         Update: {
+          auto_followup_enabled?: boolean;
+          auto_reminders_enabled?: boolean;
           bot_enabled?: boolean;
           cloud_access_token?: string | null;
           cloud_phone_number_id?: string | null;

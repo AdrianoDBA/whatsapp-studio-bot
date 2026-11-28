@@ -18,6 +18,8 @@ export type WhatsAppInstance = {
   owner_notify_phone?: string | null;
   notify_handoff?: boolean;
   notify_daily_summary?: boolean;
+  auto_reminders_enabled?: boolean;
+  auto_followup_enabled?: boolean;
   created_at: string;
   updated_at: string;
 };

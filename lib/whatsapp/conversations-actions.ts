@@ -9,6 +9,7 @@ import { logError } from "@/lib/logger";
 import { createClient } from "@/lib/supabase/server";
 import {
   alternarPausaContatoSchema,
+  atualizarLeadCrmSchema,
   enviarMensagemManualSchema,
   resolverTransbordoSchema,
 } from "./conversations-schema";
@@ -146,5 +147,40 @@ export async function enviarMensagemManualAction(
   } catch (err) {
     logError("whatsapp.enviarMensagemManualAction", err);
     return { ok: false, error: "Falha ao enviar mensagem manual pelo WhatsApp." };
+  }
+}
+
+export async function atualizarLeadCrmAction(
+  input: z.infer<typeof atualizarLeadCrmSchema>,
+): Promise<ActionResult> {
+  try {
+    const parsed = atualizarLeadCrmSchema.safeParse(input);
+    if (!parsed.success) {
+      return { ok: false, error: parsed.error.issues[0]?.message ?? "Dados do lead inválidos." };
+    }
+
+    const { org } = await requireOrgMember({ orgSlug: parsed.data.orgSlug });
+    const supabase = await createClient();
+
+    const { error } = await supabase
+      .from("whatsapp_conversations")
+      .update({
+        lead_stage: parsed.data.leadStage,
+        lead_notes: parsed.data.leadNotes?.trim() || null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", parsed.data.conversationId)
+      .eq("organization_id", org.id);
+
+    if (error) {
+      logError("whatsapp.atualizarLeadCrm", error);
+      return { ok: false, error: "Erro ao atualizar funil/anotações do lead." };
+    }
+
+    revalidatePath(`/app/${parsed.data.orgSlug}/conversas`);
+    return { ok: true };
+  } catch (err) {
+    logError("whatsapp.atualizarLeadCrmAction", err);
+    return { ok: false, error: "Erro ao salvar dados do lead." };
   }
 }

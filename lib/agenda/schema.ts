@@ -28,3 +28,14 @@ export const atualizarStatusReservaSchema = z.object({
   appointmentId: z.string().uuid(),
   status: z.enum(["confirmed", "pending", "cancelled", "completed"]),
 });
+
+export const criarBloqueioDataSchema = z.object({
+  orgSlug: z.string().min(1),
+  blockedDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Data inválida"),
+  reason: z.string().max(150).optional(),
+});
+
+export const removerBloqueioDataSchema = z.object({
+  orgSlug: z.string().min(1),
+  blockId: z.string().uuid(),
+});

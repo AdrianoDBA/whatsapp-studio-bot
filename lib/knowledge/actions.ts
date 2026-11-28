@@ -140,7 +140,7 @@ export async function uploadDocumentAction(
       ok: false,
       error:
         `A base "${base.name}" está aposentada e não recebe documento novo. ` +
-        "Peça pro Claude Code declarar ela como ativa de novo.",
+        "Reative-a em lib/seed/registro.ts se precisar voltar a usá-la.",
     };
   }
 
@@ -149,7 +149,7 @@ export async function uploadDocumentAction(
       ok: false,
       error:
         `Essa base já tem ${MAX_DOCUMENTOS_POR_BASE} documentos, que é o limite. ` +
-        "Apague algum que não usa mais, ou peça pro Claude Code declarar outra base.",
+        "Apague algum que não usa mais antes de enviar novos arquivos.",
     };
   }
 
@@ -285,7 +285,7 @@ export async function createTextDocumentAction(
       ok: false,
       error:
         `A base "${base.name}" está aposentada e não recebe documento novo. ` +
-        "Peça pro Claude Code declarar ela como ativa de novo.",
+        "Reative-a em lib/seed/registro.ts se precisar voltar a usá-la.",
     };
   }
 
@@ -294,7 +294,7 @@ export async function createTextDocumentAction(
       ok: false,
       error:
         `Essa base já tem ${MAX_DOCUMENTOS_POR_BASE} documentos, que é o limite. ` +
-        "Apague algum que não usa mais, ou peça pro Claude Code declarar outra base.",
+        "Apague algum que não usa mais antes de enviar novos arquivos.",
     };
   }
 

@@ -282,11 +282,13 @@ const notifySettingsSchema = z.object({
   ownerNotifyPhone: z.string().max(30),
   notifyHandoff: z.boolean(),
   notifyDailySummary: z.boolean(),
+  autoRemindersEnabled: z.boolean().optional(),
+  autoFollowupEnabled: z.boolean().optional(),
 });
 
 /**
  * Configura o WhatsApp do responsável pela empresa para receber alertas imediatos
- * de transbordo humano e o Resumo Diário às 19h.
+ * de transbordo humano e o Resumo Diário às 19h, além das rotinas automáticas.
  */
 export async function salvarNotificacoesDonoAction(
   input: z.infer<typeof notifySettingsSchema>,
@@ -311,6 +313,12 @@ export async function salvarNotificacoesDonoAction(
         owner_notify_phone: cleanedPhone,
         notify_handoff: parsed.data.notifyHandoff,
         notify_daily_summary: parsed.data.notifyDailySummary,
+        ...(typeof parsed.data.autoRemindersEnabled === "boolean"
+          ? { auto_reminders_enabled: parsed.data.autoRemindersEnabled }
+          : {}),
+        ...(typeof parsed.data.autoFollowupEnabled === "boolean"
+          ? { auto_followup_enabled: parsed.data.autoFollowupEnabled }
+          : {}),
         updated_at: new Date().toISOString(),
       },
       { onConflict: "organization_id" },

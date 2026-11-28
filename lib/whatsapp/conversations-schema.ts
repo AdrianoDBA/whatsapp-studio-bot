@@ -17,3 +17,13 @@ export const enviarMensagemManualSchema = z.object({
   conversationId: z.string().uuid(),
   mensagem: z.string().trim().min(1, "Digite uma mensagem").max(4000, "Mensagem muito longa"),
 });
+
+export const LEAD_STAGES = ["novo", "orcamento", "agendado", "concluido", "perdido"] as const;
+export type LeadStage = (typeof LEAD_STAGES)[number];
+
+export const atualizarLeadCrmSchema = z.object({
+  orgSlug: z.string().min(1),
+  conversationId: z.string().uuid(),
+  leadStage: z.enum(LEAD_STAGES),
+  leadNotes: z.string().max(2000).optional(),
+});

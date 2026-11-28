@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { requestPasswordResetAction } from "@/lib/auth/actions";
 import { type ResetPasswordInput, resetPasswordSchema } from "@/lib/auth/schemas";
 
-export function ResetForm() {
+export function ResetForm({ localMailpitUrl = null }: { localMailpitUrl?: string | null }) {
   const [sent, setSent] = useState(false);
   const [pending, startTransition] = useTransition();
 
@@ -31,9 +31,24 @@ export function ResetForm() {
 
   if (sent) {
     return (
-      <p className="text-center text-muted-foreground text-sm">
-        Se esse email existe, enviamos um link de recuperação.
-      </p>
+      <div className="rounded-md border border-border bg-card p-4 text-center text-sm space-y-2">
+        <p className="text-muted-foreground">
+          Se esse email existe, enviamos um link de recuperação.
+        </p>
+        {localMailpitUrl && (
+          <p className="text-xs">
+            Modo Supabase local:{" "}
+            <a
+              href={localMailpitUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="text-primary font-medium underline"
+            >
+              Abrir Mailpit (http://127.0.0.1:44324) para ver o link
+            </a>
+          </p>
+        )}
+      </div>
     );
   }
 

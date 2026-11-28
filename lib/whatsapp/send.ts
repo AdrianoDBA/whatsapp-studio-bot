@@ -165,3 +165,24 @@ export async function notificarDonoWhatsApp(params: {
   }
   return { ok: true };
 }
+
+/**
+ * Best-effort typing indicator ("digitando...") on Baileys local sessions.
+ * Silently no-ops on Meta Cloud API or offline sessions.
+ */
+export async function enviarPresencaWhatsApp(params: {
+  organizationId: string;
+  to: string;
+  state: "composing" | "paused";
+}): Promise<void> {
+  try {
+    await fetch(`${GATEWAY_URL}/session/${params.organizationId}/presence`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ to: params.to, state: params.state }),
+      signal: AbortSignal.timeout(3_000),
+    });
+  } catch {
+    // Non-critical presence update; ignore failures.
+  }
+}

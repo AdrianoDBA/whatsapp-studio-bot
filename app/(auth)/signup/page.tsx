@@ -9,6 +9,9 @@ export default async function SignUpPage() {
   const user = await getCurrentUser();
   if (user) redirect("/onboarding");
 
+  const supaUrl = process.env.SUPABASE_URL ?? "";
+  const isLocalSupabase = supaUrl.includes("127.0.0.1") || supaUrl.includes("localhost");
+
   return (
     <div className="space-y-8">
       <div className="space-y-2">
@@ -19,7 +22,7 @@ export default async function SignUpPage() {
         </p>
       </div>
       <Suspense fallback={null}>
-        <SignUpForm />
+        <SignUpForm localMailpitUrl={isLocalSupabase ? "http://127.0.0.1:44324" : null} />
       </Suspense>
     </div>
   );

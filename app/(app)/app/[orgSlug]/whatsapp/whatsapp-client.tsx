@@ -46,13 +46,19 @@ export function WhatsAppClient({ orgSlug, initialInstance }: Props) {
   const [accessToken, setAccessToken] = useState(initialInstance?.cloud_access_token || "");
   const [phoneNumber, setPhoneNumber] = useState(initialInstance?.phone_number || "");
 
-  // Notificações no WhatsApp do dono
+  // Notificações no WhatsApp do dono + rotinas automáticas
   const [ownerNotifyPhone, setOwnerNotifyPhone] = useState(
     initialInstance?.owner_notify_phone || "",
   );
   const [notifyHandoff, setNotifyHandoff] = useState(initialInstance?.notify_handoff ?? true);
   const [notifyDailySummary, setNotifyDailySummary] = useState(
     initialInstance?.notify_daily_summary ?? true,
+  );
+  const [autoRemindersEnabled, setAutoRemindersEnabled] = useState(
+    initialInstance?.auto_reminders_enabled ?? true,
+  );
+  const [autoFollowupEnabled, setAutoFollowupEnabled] = useState(
+    initialInstance?.auto_followup_enabled ?? false,
   );
 
   const isConnected = instance?.status === "connected";
@@ -477,6 +483,8 @@ export function WhatsAppClient({ orgSlug, initialInstance }: Props) {
                 ownerNotifyPhone,
                 notifyHandoff,
                 notifyDailySummary,
+                autoRemindersEnabled,
+                autoFollowupEnabled,
               });
               setIsLoading(false);
               if (res.ok) {
@@ -519,6 +527,26 @@ export function WhatsAppClient({ orgSlug, initialInstance }: Props) {
                   className="accent-primary h-4 w-4"
                 />
                 Enviar o Resumo Diário de Atendimentos (19h) no WhatsApp
+              </label>
+
+              <label className="flex items-center gap-2 text-sm cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoRemindersEnabled}
+                  onChange={(e) => setAutoRemindersEnabled(e.target.checked)}
+                  className="accent-primary h-4 w-4"
+                />
+                Enviar lembretes automáticos aos clientes (24h e 2h antes da reserva)
+              </label>
+
+              <label className="flex items-center gap-2 text-sm cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoFollowupEnabled}
+                  onChange={(e) => setAutoFollowupEnabled(e.target.checked)}
+                  className="accent-primary h-4 w-4"
+                />
+                Enviar follow-up automático após 24h se o lead parar de responder
               </label>
             </div>
 

@@ -8,7 +8,9 @@ import { logError } from "@/lib/logger";
 import { createClient } from "@/lib/supabase/server";
 import {
   atualizarStatusReservaSchema,
+  criarBloqueioDataSchema,
   criarReservaManualSchema,
+  removerBloqueioDataSchema,
   salvarHorariosSchema,
 } from "./schema";
 
@@ -142,5 +144,80 @@ export async function atualizarStatusReservaAction(
   } catch (err) {
     logError("agenda.atualizarStatusReservaAction", err);
     return { ok: false, error: "Erro ao atualizar reserva." };
+  }
+}
+
+export async function criarBloqueioDataAction(
+  input: z.infer<typeof criarBloqueioDataSchema>,
+): Promise<ActionResult<{ id: string }>> {
+  try {
+    const parsed = criarBloqueioDataSchema.safeParse(input);
+    if (!parsed.success) {
+      return { ok: false, error: parsed.error.issues[0]?.message ?? "Data inválida." };
+    }
+
+    const { org } = await requireOrgRole({
+      orgSlug: parsed.data.orgSlug,
+      roles: ["owner", "admin"],
+    });
+    const supabase = await createClient();
+
+    const { data, error } = await supabase
+      .from("blocked_dates")
+      .upsert(
+        {
+          organization_id: org.id,
+          blocked_date: parsed.data.blockedDate,
+          reason: parsed.data.reason?.trim() || null,
+        },
+        { onConflict: "organization_id,blocked_date" },
+      )
+      .select("id")
+      .single();
+
+    if (error || !data) {
+      logError("agenda.criarBloqueioData", error);
+      return { ok: false, error: "Não foi possível bloquear essa data." };
+    }
+
+    revalidatePath(`/app/${parsed.data.orgSlug}/agenda`);
+    return { ok: true, data: { id: data.id } };
+  } catch (err) {
+    logError("agenda.criarBloqueioDataAction", err);
+    return { ok: false, error: "Erro ao bloquear data." };
+  }
+}
+
+export async function removerBloqueioDataAction(
+  input: z.infer<typeof removerBloqueioDataSchema>,
+): Promise<ActionResult> {
+  try {
+    const parsed = removerBloqueioDataSchema.safeParse(input);
+    if (!parsed.success) {
+      return { ok: false, error: parsed.error.issues[0]?.message ?? "Dados inválidos." };
+    }
+
+    const { org } = await requireOrgRole({
+      orgSlug: parsed.data.orgSlug,
+      roles: ["owner", "admin"],
+    });
+    const supabase = await createClient();
+
+    const { error } = await supabase
+      .from("blocked_dates")
+      .delete()
+      .eq("id", parsed.data.blockId)
+      .eq("organization_id", org.id);
+
+    if (error) {
+      logError("agenda.removerBloqueioData", error);
+      return { ok: false, error: "Não foi possível remover o bloqueio." };
+    }
+
+    revalidatePath(`/app/${parsed.data.orgSlug}/agenda`);
+    return { ok: true };
+  } catch (err) {
+    logError("agenda.removerBloqueioDataAction", err);
+    return { ok: false, error: "Erro ao remover bloqueio." };
   }
 }

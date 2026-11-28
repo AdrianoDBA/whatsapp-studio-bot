@@ -9,13 +9,13 @@
  * Each session has strict folder isolation and independent connection states.
  */
 
-const { default: makeWASocket, useMultiFileAuthState, DisconnectReason } = require('@whiskeysockets/baileys');
+const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, downloadMediaMessage } = require('@whiskeysockets/baileys');
 const QRCode = require('qrcode');
 const express = require('express');
 const pino = require('pino');
-const path = require('path');
-const fs = require('fs');
-const crypto = require('crypto');
+const path = require('node:path');
+const fs = require('node:fs');
+const crypto = require('node:crypto');
 
 const app = express();
 app.use(express.json());
@@ -155,7 +155,7 @@ async function startSession(profileId) {
             sessionId: profileId,
             status: 'disconnected'
           });
-          const statusSig = 'sha256=' + crypto.createHmac('sha256', APP_SECRET).update(statusBody).digest('hex');
+          const statusSig = `sha256=${crypto.createHmac('sha256', APP_SECRET).update(statusBody).digest('hex')}`;
           fetch(`${NEXT_WEBHOOK_URL}/status`, {
             method: 'POST',
             headers: {
@@ -190,7 +190,7 @@ async function startSession(profileId) {
             connectedNumber: session.connectedNumber,
             lastConnected: session.lastConnected
           });
-          const statusSig = 'sha256=' + crypto.createHmac('sha256', APP_SECRET).update(statusBody).digest('hex');
+          const statusSig = `sha256=${crypto.createHmac('sha256', APP_SECRET).update(statusBody).digest('hex')}`;
           fetch(`${NEXT_WEBHOOK_URL}/status`, {
             method: 'POST',
             headers: {
@@ -230,10 +230,34 @@ async function startSession(profileId) {
           unwrapped.extendedTextMessage?.text ||
           unwrapped.imageMessage?.caption ||
           unwrapped.videoMessage?.caption ||
-          (isAudio ? '[Mensagem de Áudio]' : '')
+          (isAudio ? '[Mensagem de Áudio]' : isImage ? '[Imagem recebida]' : '')
         ).trim();
 
         if (!text && !isAudio && !isImage) continue;
+
+        let mediaPayload = null;
+        if (isAudio || isImage) {
+          try {
+            const mediaBuffer = await downloadMediaMessage(
+              msg,
+              'buffer',
+              {},
+              { logger: pino({ level: 'silent' }), reuploadRequest: sock.updateMediaMessage }
+            );
+            if (Buffer.isBuffer(mediaBuffer) && mediaBuffer.length > 0 && mediaBuffer.length <= 6 * 1024 * 1024) {
+              mediaPayload = {
+                kind: isAudio ? 'audio' : 'image',
+                mimeType:
+                  unwrapped.audioMessage?.mimetype ||
+                  unwrapped.imageMessage?.mimetype ||
+                  (isAudio ? 'audio/ogg' : 'image/jpeg'),
+                base64: mediaBuffer.toString('base64')
+              };
+            }
+          } catch (mediaErr) {
+            console.warn(`[GATEWAY MEDIA WARN] Falha ao baixar mídia do perfil '${profileId}':`, mediaErr.message);
+          }
+        }
 
         const remoteJid = msg.key.remoteJid || '';
         if (remoteJid.includes('@g.us') || remoteJid.includes('status@broadcast')) {
@@ -280,9 +304,10 @@ async function startSession(profileId) {
           const bodyStr = JSON.stringify({
             from: remoteJid,
             name: pushName,
-            type: isAudio ? 'audio' : 'text',
+            type: isAudio ? 'audio' : isImage ? 'image' : 'text',
             text: text,
             message: { body: text },
+            media: mediaPayload,
             id: msgId,
             source: 'baileys_gateway',
             is_self_chat: isSelfChat,
@@ -291,7 +316,7 @@ async function startSession(profileId) {
             sessionId: profileId,
             profile: profileId
           });
-          const sig = 'sha256=' + crypto.createHmac('sha256', APP_SECRET).update(bodyStr).digest('hex');
+          const sig = `sha256=${crypto.createHmac('sha256', APP_SECRET).update(bodyStr).digest('hex')}`;
           await fetch(NEXT_WEBHOOK_URL, {
             method: 'POST',
             headers: {
@@ -577,6 +602,35 @@ app.post('/session/:id/disconnect', (req, res) => {
   }
 
   res.json({ ok: true, status: 'disconnected' });
+});
+
+app.post('/session/:id/presence', async (req, res) => {
+  const sessionId = req.params.id;
+  const session = SESSIONS[sessionId];
+
+  if (!session || !session.sock || session.status !== 'CONNECTED') {
+    return res.status(200).json({ ok: false, skipped: true });
+  }
+
+  const { to, state } = req.body || {};
+  if (!to) {
+    return res.status(400).json({ error: 'Campo to é obrigatório' });
+  }
+
+  let jid = to;
+  if (!jid.includes('@')) {
+    const cleanPhone = to.replace(/\D/g, '');
+    jid = `${cleanPhone}@s.whatsapp.net`;
+  } else {
+    jid = jid.replace(/:[^@]+@/, '@');
+  }
+
+  try {
+    await session.sock.sendPresenceUpdate(state === 'paused' ? 'paused' : 'composing', jid);
+    return res.json({ ok: true });
+  } catch (err) {
+    return res.status(200).json({ ok: false, error: err.message });
+  }
 });
 
 app.post('/session/:id/send', async (req, res) => {

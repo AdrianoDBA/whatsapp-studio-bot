@@ -14,6 +14,11 @@ if [ -f "$DIR/logs/worker.supervisor.pid" ]; then
   rm -f "$DIR/logs/worker.supervisor.pid"
 fi
 
+if [ -f "$DIR/logs/caffeinate.pid" ]; then
+  kill -9 "$(cat "$DIR/logs/caffeinate.pid")" 2>/dev/null || true
+  rm -f "$DIR/logs/caffeinate.pid"
+fi
+
 lsof -ti :3000 -ti :5006 | xargs kill -9 2>/dev/null || true
 pkill -f "node.*gateway.js" 2>/dev/null || true
 pkill -f "node.*scripts/worker.mjs" 2>/dev/null || true

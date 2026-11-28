@@ -13,7 +13,7 @@ export default async function AgendaPage({ params }: Props) {
 
   const supabase = await createClient();
 
-  const [{ data: appointments }, { data: rules }] = await Promise.all([
+  const [{ data: appointments }, { data: rules }, { data: blockedDates }] = await Promise.all([
     supabase
       .from("appointments")
       .select("*")
@@ -26,6 +26,11 @@ export default async function AgendaPage({ params }: Props) {
       .select("*")
       .eq("organization_id", org.id)
       .order("day_of_week", { ascending: true }),
+    supabase
+      .from("blocked_dates")
+      .select("*")
+      .eq("organization_id", org.id)
+      .order("blocked_date", { ascending: true }),
   ]);
 
   return (
@@ -33,6 +38,7 @@ export default async function AgendaPage({ params }: Props) {
       orgSlug={orgSlug}
       initialAppointments={appointments ?? []}
       initialRules={rules ?? []}
+      initialBlockedDates={blockedDates ?? []}
       podeEditarHorarios={podeEditarHorarios}
     />
   );

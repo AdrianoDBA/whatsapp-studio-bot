@@ -38,15 +38,19 @@ export const KNOWLEDGE_MAX_BYTES = 5_242_880;
  * ⚠️ Esta lista é a MESMA do `allowed_mime_types` do bucket. O Storage recusa
  * o envio sozinho se divergir — e o erro dele não é em português.
  */
+export const DOCX_MIME =
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document" as const;
+
 export const KNOWLEDGE_ACCEPTED_MIMES = [
   "application/pdf",
+  DOCX_MIME,
   "text/plain",
   "text/markdown",
   "text/csv",
 ] as const;
 
 export type SniffedMime = (typeof KNOWLEDGE_ACCEPTED_MIMES)[number];
-export type SniffedExt = "pdf" | "txt" | "md" | "csv";
+export type SniffedExt = "pdf" | "docx" | "txt" | "md" | "csv";
 
 export type SniffResult =
   | {
@@ -67,7 +71,7 @@ export type SniffResult =
   | { ok: false; motivo: string };
 
 /** A lista que vai no `accept=` do `<input type="file">`. */
-export const KNOWLEDGE_ACCEPT_ATTR = ".pdf,.txt,.md,.markdown,.csv";
+export const KNOWLEDGE_ACCEPT_ATTR = ".pdf,.docx,.txt,.md,.markdown,.csv";
 
 /** "5 MB" — pro texto da tela nunca discordar da constante. */
 export function tamanhoMaximoLegivel(): string {
@@ -75,6 +79,32 @@ export function tamanhoMaximoLegivel(): string {
 }
 
 const ASSINATURA_PDF = [0x25, 0x50, 0x44, 0x46, 0x2d]; // "%PDF-"
+const ASSINATURA_ZIP = [0x50, 0x4b, 0x03, 0x04]; // "PK\x03\x04"
+const MARCADOR_DOCX = new TextEncoder().encode("word/document.xml");
+
+function contemSubsequencia(bytes: Uint8Array, alvo: Uint8Array): boolean {
+  if (alvo.length === 0 || bytes.length < alvo.length) return false;
+  const maxStart = bytes.length - alvo.length;
+  for (let i = 0; i <= maxStart; i++) {
+    let ok = true;
+    for (let j = 0; j < alvo.length; j++) {
+      if (bytes[i + j] !== alvo[j]) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return true;
+  }
+  return false;
+}
+
+function ehDocxValido(bytes: Uint8Array): boolean {
+  if (bytes.length < 30) return false;
+  for (let i = 0; i < ASSINATURA_ZIP.length; i++) {
+    if (bytes[i] !== ASSINATURA_ZIP[i]) return false;
+  }
+  return contemSubsequencia(bytes, MARCADOR_DOCX);
+}
 
 function comecaComPdf(bytes: Uint8Array): boolean {
   // Alguns geradores põem lixo antes do `%PDF-`. O pdf.js aguenta isso, então
@@ -155,13 +185,17 @@ export function sniffKnowledgeBytes(bytes: Uint8Array, fileName: string): SniffR
     return { ok: true, mime: "application/pdf", ext: "pdf", bytes, texto: null };
   }
 
+  if (ehDocxValido(bytes)) {
+    return { ok: true, mime: DOCX_MIME, ext: "docx", bytes, texto: null };
+  }
+
   const texto = decodificarTexto(bytes);
   if (texto === null) {
     return {
       ok: false,
       motivo:
-        "Só dá pra ler PDF e arquivo de texto (.txt, .md, .csv). Esse aí é de outro tipo — " +
-        "se for um Word ou uma planilha, exporte como PDF e tente de novo.",
+        "Só dá pra ler PDF, Word (.docx) e arquivo de texto (.txt, .md, .csv). Esse aí é de outro tipo — " +
+        "se for uma planilha ou PDF antigo, exporte como PDF e tente de novo.",
     };
   }
   if (texto.trim().length === 0) {

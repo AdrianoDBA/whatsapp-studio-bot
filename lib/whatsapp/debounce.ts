@@ -1,0 +1,48 @@
+const pendingTimers = new Map<
+  string,
+  { timer: ReturnType<typeof setTimeout>; seq: number }
+>();
+
+export function getWhatsAppDebounceMs(): number {
+  const raw = Number(process.env.WHATSAPP_DEBOUNCE_MS ?? "3500");
+  if (!Number.isFinite(raw) || raw < 0) return 3500;
+  return Math.min(raw, 15_000);
+}
+
+/**
+ * Coalesces rapid bursts of consecutive messages from the same contact
+ * (e.g. "Oi" -> "Tudo bem?" -> "Quanto custa?") into a single AI run.
+ * Every new message for `key` cancels the previous timer and schedules the
+ * latest callback, avoiding duplicate replies and saving Gemini quota.
+ */
+export function agendarRespostaComDebounce(
+  key: string,
+  delayMs: number,
+  task: () => void | Promise<void>,
+): void {
+  const existing = pendingTimers.get(key);
+  if (existing) {
+    clearTimeout(existing.timer);
+  }
+
+  const nextSeq = (existing?.seq ?? 0) + 1;
+  const effectiveDelay = Math.max(0, delayMs);
+
+  const timer = setTimeout(() => {
+    const current = pendingTimers.get(key);
+    if (!current || current.seq !== nextSeq) return;
+    pendingTimers.delete(key);
+    Promise.resolve(task()).catch(() => {
+      // Background errors are handled/logged inside `task`.
+    });
+  }, effectiveDelay);
+
+  pendingTimers.set(key, { timer, seq: nextSeq });
+}
+
+export function clearWhatsAppDebounceForTests(): void {
+  for (const entry of pendingTimers.values()) {
+    clearTimeout(entry.timer);
+  }
+  pendingTimers.clear();
+}

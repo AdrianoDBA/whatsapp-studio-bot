@@ -4,8 +4,17 @@ import type { AgentRunMessage } from "@/lib/agents/schemas";
 import { createImpersonatedClient } from "@/lib/automation/impersonate";
 import { systemPool } from "@/lib/automation/pg";
 import { logError } from "@/lib/logger";
+import {
+  agendarRespostaComDebounce,
+  getWhatsAppDebounceMs,
+} from "@/lib/whatsapp/debounce";
 import { verifyHmacSignature } from "@/lib/whatsapp/hmac";
-import { enviarMensagemWhatsApp } from "@/lib/whatsapp/send";
+import {
+  baixarMidiaMetaCloud,
+  entenderMidiaWhatsApp,
+  type WhatsAppIncomingMedia,
+} from "@/lib/whatsapp/media";
+import { enviarMensagemWhatsApp, enviarPresencaWhatsApp } from "@/lib/whatsapp/send";
 
 export const runtime = "nodejs";
 
@@ -46,9 +55,11 @@ export async function POST(req: Request) {
     let senderName = "Cliente";
     let providerMsgId: string | null = null;
     let isCloudApi = false;
+    let inlineMedia: WhatsAppIncomingMedia | null = null;
+    let cloudMediaRef: { id: string; kind: "audio" | "image"; caption?: string } | null = null;
 
     // 1. Baileys Gateway payload
-    if (body.from && (body.text || body.message)) {
+    if (body.from && (body.text || body.message || body.media)) {
       from = String(body.from);
       incomingText =
         typeof body.text === "string"
@@ -57,6 +68,16 @@ export async function POST(req: Request) {
       sessionId = String(body.sessionId || body.profile || "default");
       senderName = String(body.name || (body.is_self_chat ? "Você" : "Cliente"));
       providerMsgId = body.id ? String(body.id) : null;
+
+      if (body.media?.base64 && (body.media.kind === "audio" || body.media.kind === "image")) {
+        inlineMedia = {
+          kind: body.media.kind,
+          mimeType: String(
+            body.media.mimeType || (body.media.kind === "audio" ? "audio/ogg" : "image/jpeg"),
+          ),
+          base64: String(body.media.base64),
+        };
+      }
     } else {
       // 2. Meta Cloud API payload
       const entry = body.entry?.[0];
@@ -68,21 +89,32 @@ export async function POST(req: Request) {
       if (message?.from) {
         isCloudApi = true;
         from = String(message.from);
-        incomingText = String(message.text?.body || "");
         sessionId = String(value?.metadata?.phone_number_id || "default");
         senderName = String(contact?.profile?.name || "Cliente");
         providerMsgId = message.id ? String(message.id) : null;
+
+        if (message.type === "audio" && message.audio?.id) {
+          cloudMediaRef = { id: String(message.audio.id), kind: "audio" };
+          incomingText = "[Mensagem de Áudio]";
+        } else if (message.type === "image" && message.image?.id) {
+          const cap = String(message.image?.caption || "").trim();
+          cloudMediaRef = { id: String(message.image.id), kind: "image", caption: cap };
+          incomingText = cap || "[Imagem recebida]";
+        } else {
+          incomingText = String(message.text?.body || "");
+        }
       }
     }
 
-    if (!from || !incomingText.trim()) {
+    if (!from || (!incomingText.trim() && !inlineMedia && !cloudMediaRef)) {
       return NextResponse.json({ ok: true, ignored: true });
     }
 
-    const cleanText = incomingText.trim();
+    const rawText = incomingText.trim();
     const contactPhone = normalizeContactPhone(from);
 
-    // Processa em segundo plano pelo motor oficial runAgent (RAG + ferramentas + /execucoes + limites)
+    // Processa em segundo plano com transcrição multimodal (se houver mídia),
+    // gravação na Inbox e agrupamento de mensagens picadas (debounce).
     (async () => {
       const pool = systemPool();
       try {
@@ -117,13 +149,73 @@ export async function POST(req: Request) {
         }
 
         if (!orgRow) {
-          logError("whatsapp.noOrganization", new Error(`Nenhuma organização encontrada para ${sessionId}`));
+          logError(
+            "whatsapp.noOrganization",
+            new Error(`Nenhuma organização encontrada para ${sessionId}`),
+          );
           return;
         }
 
         const org = { id: orgRow.id, slug: orgRow.slug, name: orgRow.name };
 
-        // 2. Registra/atualiza a conversa e salva a mensagem recebida na Inbox
+        // 2. Se veio áudio/imagem da Meta Cloud API, baixa os bytes agora
+        let mediaToProcess: WhatsAppIncomingMedia | null = inlineMedia;
+        if (!mediaToProcess && cloudMediaRef) {
+          const tokenRes = await pool.query(
+            `SELECT cloud_access_token FROM public.whatsapp_instances WHERE organization_id = $1 LIMIT 1`,
+            [org.id],
+          );
+          const accessToken = tokenRes.rows[0]?.cloud_access_token as string | undefined;
+          if (accessToken) {
+            mediaToProcess = await baixarMidiaMetaCloud({
+              mediaId: cloudMediaRef.id,
+              accessToken,
+              kind: cloudMediaRef.kind,
+            });
+          }
+        }
+
+        // Localiza owner/admin do workspace
+        const ownerRes = await pool.query(
+          `SELECT user_id
+           FROM public.memberships
+           WHERE organization_id = $1 AND role IN ('owner', 'admin')
+           ORDER BY (role = 'owner') DESC, created_at ASC
+           LIMIT 1`,
+          [org.id],
+        );
+        const runAsUserId = ownerRes.rows[0]?.user_id as string | undefined;
+
+        // Se há mídia (áudio/imagem), interpreta via Gemini gratuito antes de salvar na Inbox
+        let finalInboundContent = rawText;
+        if (mediaToProcess && runAsUserId) {
+          const mediaImp = await createImpersonatedClient({
+            jobId: "",
+            userId: runAsUserId,
+            organizationId: org.id,
+          });
+          if (mediaImp.ok) {
+            try {
+              const captionText =
+                cloudMediaRef?.caption ??
+                (rawText === "[Mensagem de Áudio]" || rawText === "[Imagem recebida]"
+                  ? ""
+                  : rawText);
+              finalInboundContent = await entenderMidiaWhatsApp({
+                supabase: mediaImp.sessao.supabase,
+                organizationId: org.id,
+                media: mediaToProcess,
+                caption: captionText,
+              });
+            } finally {
+              await mediaImp.sessao.close();
+            }
+          }
+        }
+
+        const cleanText = finalInboundContent.trim() || "[Mensagem recebida]";
+
+        // 3. Registra/atualiza a conversa e salva a mensagem recebida na Inbox
         const convRes = await pool.query(
           `INSERT INTO public.whatsapp_conversations (
              organization_id, contact_phone, contact_jid, contact_name,
@@ -155,13 +247,15 @@ export async function POST(req: Request) {
           [org.id, conversation.id, cleanText, providerMsgId],
         );
 
-        // 3. Verifica travas de pausa: global (instância/agente) e individual (por contato)
+        // 4. Verifica travas de pausa: global (instância) e individual (por contato)
         const instRes = await pool.query(
           `SELECT bot_enabled FROM public.whatsapp_instances WHERE organization_id = $1 LIMIT 1`,
           [org.id],
         );
         if (instRes.rows.length > 0 && instRes.rows[0].bot_enabled === false) {
-          console.log(`[webhook/whatsapp] Bot global desligado (org=${org.id}). Mensagem salva na Inbox.`);
+          console.log(
+            `[webhook/whatsapp] Bot global desligado (org=${org.id}). Mensagem salva na Inbox.`,
+          );
           return;
         }
 
@@ -172,141 +266,184 @@ export async function POST(req: Request) {
           return;
         }
 
-        // 4. Localiza o agente e o dono/admin que representa o workspace na execução
-        const agentRowRes = await pool.query(
-          `SELECT *
-           FROM public.agents
-           WHERE organization_id = $1 AND (slug = 'atendimento' OR status = 'active')
-           ORDER BY (slug = 'atendimento') DESC, created_at ASC
-           LIMIT 1`,
-          [org.id],
-        );
-        const agent = agentRowRes.rows[0];
-        if (!agent) {
-          logError("whatsapp.noAgent", new Error(`Nenhum agente encontrado para org ${org.id}`));
-          return;
-        }
-
-        const cfg = (agent.config || {}) as { botActive?: boolean; enabled?: boolean; assistantName?: string; companyName?: string };
-        if (cfg.botActive === false || cfg.enabled === false) {
-          console.log(`[webhook/whatsapp] Bot desligado na configuração do agente (org=${org.id}).`);
-          return;
-        }
-
-        const ownerRes = await pool.query(
-          `SELECT user_id
-           FROM public.memberships
-           WHERE organization_id = $1 AND role IN ('owner', 'admin')
-           ORDER BY (role = 'owner') DESC, created_at ASC
-           LIMIT 1`,
-          [org.id],
-        );
-        const runAsUserId = ownerRes.rows[0]?.user_id as string | undefined;
         if (!runAsUserId) {
           logError("whatsapp.noOwner", new Error(`Sem owner/admin em ${org.id}`));
           return;
         }
 
-        // 5. Carrega memória recente da conversa (últimas 12 mensagens)
-        const historyRes = await pool.query(
-          `SELECT direction, content
-           FROM public.whatsapp_messages
-           WHERE conversation_id = $1
-           ORDER BY created_at DESC
-           LIMIT 12`,
-          [conversation.id],
-        );
-
-        const historyMessages: AgentRunMessage[] = historyRes.rows
-          .reverse()
-          .map((m) => ({
-            role: m.direction === "inbound" ? ("user" as const) : ("assistant" as const),
-            content: String(m.content || "").slice(0, 4000) || "...",
-          }))
-          .filter((m) => m.content.trim().length > 0);
-
-        if (historyMessages.length === 0) {
-          historyMessages.push({ role: "user", content: cleanText });
-        }
-
-        // 6. Roda pelo motor oficial runAgent() com sessão impersonada (RLS + RAG + ferramentas + /execucoes + teto)
-        const imp = await createImpersonatedClient({
-          jobId: "",
-          userId: runAsUserId,
-          organizationId: org.id,
-        });
-
-        let respostaTexto = "";
-        let runId: string | null = null;
-
-        if (imp.ok) {
-          try {
-            const outcome = await runAgent({
-              supabase: imp.sessao.supabase,
-              agent,
-              organization: org,
-              user: { id: imp.sessao.userId, role: imp.sessao.role },
-              triggerKind: "webhook",
-              input: {
-                messages: historyMessages,
-                data: {
-                  canal: "whatsapp",
-                  conversation_id: conversation.id,
-                  contato_telefone: contactPhone,
-                  contato_nome: senderName,
-                  contato_jid: from,
-                },
-              },
-              modo: "real",
-            });
-
-            if (outcome.ok) {
-              respostaTexto = outcome.data.output.trim();
-              runId = outcome.data.runId;
-            } else {
-              runId = outcome.runId;
-              logError("whatsapp.runAgentFailed", new Error(outcome.error));
-            }
-          } finally {
-            await imp.sessao.close();
-          }
-        }
-
-        if (!respostaTexto) {
-          const nomeAssistente = cfg.assistantName || "Sofia";
-          const nomeEmpresa = cfg.companyName || org.name;
-          respostaTexto = `Olá! Aqui é ${nomeAssistente}, da ${nomeEmpresa}. Recebi sua mensagem e já vou te ajudar! Como posso auxiliar você hoje?`;
-        }
-
-        // 7. Envia a resposta pelo provedor ativo (Baileys ou Meta Cloud API) e grava na Inbox
-        const envio = await enviarMensagemWhatsApp({
+        // Indica "digitando..." enquanto aguarda eventuais mensagens picadas no debounce
+        await enviarPresencaWhatsApp({
           organizationId: org.id,
           to: from,
-          text: respostaTexto,
+          state: "composing",
         });
 
-        if (!envio.ok) {
-          logError("whatsapp.sendReplyFailed", new Error(envio.error));
-          return;
-        }
+        const debounceKey = `${org.id}:${contactPhone}`;
+        agendarRespostaComDebounce(debounceKey, getWhatsAppDebounceMs(), async () => {
+          const innerPool = systemPool();
+          try {
+            // Re-verifica se humano pausou durante a janela de debounce
+            const [recheckInst, recheckConv] = await Promise.all([
+              innerPool.query(
+                `SELECT bot_enabled FROM public.whatsapp_instances WHERE organization_id = $1 LIMIT 1`,
+                [org.id],
+              ),
+              innerPool.query(
+                `SELECT bot_paused FROM public.whatsapp_conversations WHERE id = $1 LIMIT 1`,
+                [conversation.id],
+              ),
+            ]);
 
-        await pool.query(
-          `INSERT INTO public.whatsapp_messages (
-             organization_id, conversation_id, direction, sender_type, content, provider_msg_id, agent_run_id
-           )
-           VALUES ($1, $2, 'outbound', 'ai', $3, $4, $5)`,
-          [org.id, conversation.id, respostaTexto, envio.messageId ?? null, runId],
-        );
+            if (
+              (recheckInst.rows.length > 0 && recheckInst.rows[0].bot_enabled === false) ||
+              recheckConv.rows[0]?.bot_paused
+            ) {
+              await enviarPresencaWhatsApp({
+                organizationId: org.id,
+                to: from,
+                state: "paused",
+              });
+              return;
+            }
 
-        await pool.query(
-          `UPDATE public.whatsapp_conversations
-           SET last_message_at = now(),
-               last_message_preview = $1,
-               unread_count = 0,
-               updated_at = now()
-           WHERE id = $2`,
-          [respostaTexto.slice(0, 200), conversation.id],
-        );
+            // Localiza o agente ativo de atendimento
+            const agentRowRes = await innerPool.query(
+              `SELECT *
+               FROM public.agents
+               WHERE organization_id = $1 AND (slug = 'atendimento' OR status = 'active')
+               ORDER BY (slug = 'atendimento') DESC, created_at ASC
+               LIMIT 1`,
+              [org.id],
+            );
+            const agent = agentRowRes.rows[0];
+            if (!agent) {
+              logError("whatsapp.noAgent", new Error(`Nenhum agente encontrado para org ${org.id}`));
+              return;
+            }
+
+            const cfg = (agent.config || {}) as {
+              botActive?: boolean;
+              enabled?: boolean;
+              assistantName?: string;
+              companyName?: string;
+            };
+            if (cfg.botActive === false || cfg.enabled === false) {
+              await enviarPresencaWhatsApp({
+                organizationId: org.id,
+                to: from,
+                state: "paused",
+              });
+              return;
+            }
+
+            // Carrega memória consolidada da conversa (últimas 14 mensagens já unificadas após debounce)
+            const historyRes = await innerPool.query(
+              `SELECT direction, content
+               FROM public.whatsapp_messages
+               WHERE conversation_id = $1
+               ORDER BY created_at DESC
+               LIMIT 14`,
+              [conversation.id],
+            );
+
+            const historyMessages: AgentRunMessage[] = historyRes.rows
+              .reverse()
+              .map((m) => ({
+                role: m.direction === "inbound" ? ("user" as const) : ("assistant" as const),
+                content: String(m.content || "").slice(0, 4000) || "...",
+              }))
+              .filter((m) => m.content.trim().length > 0);
+
+            if (historyMessages.length === 0) {
+              historyMessages.push({ role: "user", content: cleanText });
+            }
+
+            const imp = await createImpersonatedClient({
+              jobId: "",
+              userId: runAsUserId,
+              organizationId: org.id,
+            });
+
+            let respostaTexto = "";
+            let runId: string | null = null;
+
+            if (imp.ok) {
+              try {
+                const outcome = await runAgent({
+                  supabase: imp.sessao.supabase,
+                  agent,
+                  organization: org,
+                  user: { id: imp.sessao.userId, role: imp.sessao.role },
+                  triggerKind: "webhook",
+                  input: {
+                    messages: historyMessages,
+                    data: {
+                      canal: "whatsapp",
+                      conversation_id: conversation.id,
+                      contato_telefone: contactPhone,
+                      contato_nome: senderName,
+                      contato_jid: from,
+                    },
+                  },
+                  modo: "real",
+                });
+
+                if (outcome.ok) {
+                  respostaTexto = outcome.data.output.trim();
+                  runId = outcome.data.runId;
+                } else {
+                  runId = outcome.runId;
+                  logError("whatsapp.runAgentFailed", new Error(outcome.error));
+                }
+              } finally {
+                await imp.sessao.close();
+              }
+            }
+
+            if (!respostaTexto) {
+              const nomeAssistente = cfg.assistantName || "Sofia";
+              const nomeEmpresa = cfg.companyName || org.name;
+              respostaTexto = `Olá! Aqui é ${nomeAssistente}, da ${nomeEmpresa}. Recebi sua mensagem e já vou te ajudar! Como posso auxiliar você hoje?`;
+            }
+
+            const envio = await enviarMensagemWhatsApp({
+              organizationId: org.id,
+              to: from,
+              text: respostaTexto,
+            });
+
+            await enviarPresencaWhatsApp({
+              organizationId: org.id,
+              to: from,
+              state: "paused",
+            });
+
+            if (!envio.ok) {
+              logError("whatsapp.sendReplyFailed", new Error(envio.error));
+              return;
+            }
+
+            await innerPool.query(
+              `INSERT INTO public.whatsapp_messages (
+                 organization_id, conversation_id, direction, sender_type, content, provider_msg_id, agent_run_id
+               )
+               VALUES ($1, $2, 'outbound', 'ai', $3, $4, $5)`,
+              [org.id, conversation.id, respostaTexto, envio.messageId ?? null, runId],
+            );
+
+            await innerPool.query(
+              `UPDATE public.whatsapp_conversations
+               SET last_message_at = now(),
+                   last_message_preview = $1,
+                   unread_count = 0,
+                   updated_at = now()
+               WHERE id = $2`,
+              [respostaTexto.slice(0, 200), conversation.id],
+            );
+          } catch (debouncedErr) {
+            logError("whatsapp.debouncedReplyError", debouncedErr);
+          }
+        });
       } catch (procErr) {
         logError("whatsapp.processMessageError", procErr);
       }
