@@ -110,4 +110,10 @@ echo "  👉 Para encerrar tudo: ./parar.sh"
 echo "=========================================================="
 echo ""
 
-exec npm run dev
+trap 'exit 0' INT TERM
+while true; do
+  rm -f "$DIR/.next/dev/lock"
+  npm run dev || true
+  echo "⚠️ Servidor Web Next.js encerrado — reiniciando em 2s..."
+  sleep 2
+done
