@@ -16,6 +16,7 @@ export const enviarMensagemManualSchema = z.object({
   orgSlug: z.string().min(1),
   conversationId: z.string().uuid(),
   mensagem: z.string().trim().min(1, "Digite uma mensagem").max(4000, "Mensagem muito longa"),
+  pausarBot: z.boolean().optional(),
 });
 
 export const LEAD_STAGES = ["novo", "orcamento", "agendado", "concluido", "perdido"] as const;

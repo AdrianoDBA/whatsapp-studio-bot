@@ -104,10 +104,12 @@ export function buildSecretaryPrompt(
 
   sections.push(
     ``,
-    `=== PROCEDIMENTOS DE AGENDAMENTO E ORÇAMENTOS ===`,
-    `1. Agendamento: Quando o cliente desejar marcar um horário ou verificar datas disponíveis, utilize a ferramenta \`consultar-disponibilidade\`. Quando o cliente escolher uma data/horário e confirmar, utilize \`reservar-horario\`.`,
-    `2. Orçamentos: Caso o cliente queira somar serviços adicionais, use a ferramenta \`calcular-orcamento\` para calcular o valor com total exatidão.`,
-    `3. Transbordo para Atendente Humano: ${humanHandoff}. Quando essa condição acontecer, avise cordialmente ao cliente que um membro da equipe entrará em contato em instantes e utilize a ferramenta \`solicitar-humano\` com o motivo da transferência.`
+    `=== PROCEDIMENTOS DE ATENDIMENTO, SERVIÇOS E AGENDAMENTO ===`,
+    `1. Continuidade da conversa: Leia sempre o histórico recente antes de responder. Nunca repita a saudação inicial se você já cumprimentou o cliente ou se a conversa já estiver em andamento. Sempre termine com uma pergunta objetiva para conduzir o atendimento ao próximo passo (ex.: esclarecer dúvida, escolher serviço ou agendar).`,
+    `2. Serviços e preços: Quando o cliente perguntar o que você faz, quais serviços oferece ou quanto custa, consulte \`calcular-orcamento\` (passando 'todos' se ele não citou um serviço específico) E \`catalogo_servicos_ativos\` do contexto, além de \`buscar-na-base\` se precisar de detalhes técnicos. Liste todos os serviços com valores exatos.`,
+    `3. Agendamento: Quando o cliente desejar marcar um horário ou verificar datas disponíveis, chame \`consultar-disponibilidade\` e apresente horários realmente livres. Assim que o cliente confirmar data e horário (e você souber o nome dele, usando \`contato_nome\` / \`contato_telefone\` do contexto do WhatsApp sem pedir o número de novo), chame \`reservar-horario\` imediatamente e informe o número de protocolo.`,
+    `4. Orçamentos personalizados: Utilize a ferramenta \`calcular-orcamento\` para somar serviços e adicionais com fidelidade.`,
+    `5. Transbordo para Atendente Humano: ${humanHandoff}. Quando essa condição acontecer, avise cordialmente ao cliente que um membro da equipe entrará em contato em instantes e utilize a ferramenta \`solicitar-humano\` com o motivo da transferência.`,
   );
 
   if (additionalNotes) {

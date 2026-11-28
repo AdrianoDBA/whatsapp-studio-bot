@@ -101,6 +101,7 @@ export function ConversasClient({
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [liveOk, setLiveOk] = useState(true);
   const [replyText, setReplyText] = useState("");
+  const [pauseOnManualReply, setPauseOnManualReply] = useState(false);
   const [leadNotesDraft, setLeadNotesDraft] = useState("");
   const [isPending, startTransition] = useTransition();
 
@@ -301,6 +302,7 @@ export function ConversasClient({
         orgSlug,
         conversationId: activeConversation.id,
         mensagem: textToSend,
+        pausarBot: pauseOnManualReply,
       });
       if (!res.ok) {
         toast.error(res.error || "Não foi possível enviar a mensagem.");
@@ -325,7 +327,7 @@ export function ConversasClient({
           c.id === activeConversation.id
             ? {
                 ...c,
-                bot_paused: true,
+                bot_paused: pauseOnManualReply ? true : c.bot_paused,
                 last_message_preview: textToSend,
                 last_message_at: new Date().toISOString(),
               }
@@ -333,7 +335,11 @@ export function ConversasClient({
         ),
       );
       setReplyText("");
-      toast.success("Mensagem enviada! (Bot pausado automaticamente para este contato.)");
+      toast.success(
+        pauseOnManualReply
+          ? "Mensagem enviada e bot pausado para este contato."
+          : "Mensagem enviada pelo WhatsApp!",
+      );
     });
   }
 
@@ -607,6 +613,24 @@ export function ConversasClient({
                   </div>
                 </CardHeader>
 
+                {activeConversation.bot_paused && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-700 dark:text-amber-300">
+                    <span>
+                      <strong>IA pausada neste contato:</strong> a secretária não responderá novas mensagens até você reativar.
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={isPending}
+                      onClick={() => handleTogglePause(activeConversation)}
+                      className="h-7 text-xs border-amber-500/40 bg-background"
+                    >
+                      <PlayCircleIcon className="h-3.5 w-3.5 mr-1" />
+                      Reativar IA agora
+                    </Button>
+                  </div>
+                )}
+
                 <CardContent className="flex-1 p-4 space-y-3 max-h-[420px] overflow-y-auto bg-muted/5">
                   {activeMessages.length === 0 ? (
                     <p className="py-12 text-center text-xs text-muted-foreground">
@@ -670,19 +694,30 @@ export function ConversasClient({
 
                 <form
                   onSubmit={handleSendReply}
-                  className="border-t border-border/60 bg-card p-3 flex items-center gap-2"
+                  className="border-t border-border/60 bg-card p-3 space-y-2"
                 >
-                  <Input
-                    value={replyText}
-                    onChange={(e) => setReplyText(e.target.value)}
-                    placeholder="Responder manualmente no WhatsApp (pausa o bot automaticamente)..."
-                    disabled={isPending}
-                    className="flex-1 text-xs"
-                  />
-                  <Button type="submit" size="sm" disabled={isPending || !replyText.trim()} className="gap-1.5">
-                    <SendIcon className="h-3.5 w-3.5" />
-                    Enviar
-                  </Button>
+                  <div className="flex items-center gap-2">
+                    <Input
+                      value={replyText}
+                      onChange={(e) => setReplyText(e.target.value)}
+                      placeholder="Responder manualmente no WhatsApp..."
+                      disabled={isPending}
+                      className="flex-1 text-xs"
+                    />
+                    <Button type="submit" size="sm" disabled={isPending || !replyText.trim()} className="gap-1.5">
+                      <SendIcon className="h-3.5 w-3.5" />
+                      Enviar
+                    </Button>
+                  </div>
+                  <label className="flex items-center gap-2 text-[11px] text-muted-foreground cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={pauseOnManualReply}
+                      onChange={(e) => setPauseOnManualReply(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-primary"
+                    />
+                    Pausar a Secretária IA automaticamente neste contato ao enviar
+                  </label>
                 </form>
               </>
             ) : null}

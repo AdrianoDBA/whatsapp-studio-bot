@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { generateText } from "ai";
+import { DEFAULT_MODEL_ID } from "@/lib/ai/catalog";
 import { withGeminiFreeFallback } from "@/lib/ai/rate-limit-guard";
 import { resolveModel } from "@/lib/ai/resolve";
 import { logError } from "@/lib/logger";
@@ -12,7 +13,7 @@ export type WhatsAppIncomingMedia = {
 };
 
 const MAX_MEDIA_BYTES = 6 * 1024 * 1024;
-const MULTIMODAL_MODEL_ID = "google:gemini-2.5-flash";
+const MULTIMODAL_MODEL_ID = DEFAULT_MODEL_ID;
 
 /**
  * Downloads media bytes from Meta Cloud API using a temporary media ID.

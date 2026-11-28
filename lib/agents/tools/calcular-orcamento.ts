@@ -2,12 +2,33 @@ import { z } from "zod";
 import { defineTool, falhaDeFerramenta } from "../define-tool";
 
 const inputSchema = z.object({
-  servico_principal: z.string().describe("Nome do plano, pacote ou serviço principal desejado."),
+  servico_principal: z
+    .string()
+    .optional()
+    .describe(
+      "Nome do plano, pacote ou serviço principal desejado. Omita ou envie 'todos' quando o cliente perguntar quais serviços/preços existem.",
+    ),
   itens_adicionais: z
     .array(z.string())
     .optional()
     .describe("Lista de adicionais, extras ou opcionais solicitados."),
 });
+
+const GENERIC_LIST_TERMS = new Set([
+  "",
+  "todos",
+  "todo",
+  "servicos",
+  "servico",
+  "catalogo",
+  "lista",
+  "precos",
+  "preco",
+  "valores",
+  "valor",
+  "pacotes",
+  "opcoes",
+]);
 
 function normalizeText(text: string): string {
   return text
@@ -26,9 +47,9 @@ function formatBRL(cents: number): string {
 
 export const calcularOrcamento = defineTool({
   id: "calcular-orcamento",
-  label: "Calcular Orçamento de Serviços",
+  label: "Calcular Orçamento e Listar Serviços",
   description:
-    "Consulta o catálogo real de serviços e preços deste workspace, soma os itens e devolve o orçamento exato em Reais sem inventar valores.",
+    "Lista TODOS os serviços, descrições e preços reais do catálogo deste workspace ou calcula o orçamento exato em Reais sem inventar valores.",
   inputSchema,
   execute: async (input, ctx) => {
     const { data: items, error } = await ctx.db
@@ -43,12 +64,13 @@ export const calcularOrcamento = defineTool({
     }
 
     const catalog = items ?? [];
+    const requestedMain = (input.servico_principal ?? "").trim();
     if (catalog.length === 0) {
       // Fallback honesto para a base de conhecimento quando nenhum item estruturado foi cadastrado ainda
       let baseHits: Array<{ titulo: string; trecho: string }> = [];
       try {
         const searchRes = await ctx.knowledge.search({
-          query: `${input.servico_principal} ${(input.itens_adicionais || []).join(" ")} preço valor`,
+          query: `${requestedMain} ${(input.itens_adicionais || []).join(" ")} preço valor`.trim(),
           limit: 3,
         });
         baseHits = searchRes.hits.map((h) => ({
@@ -61,7 +83,7 @@ export const calcularOrcamento = defineTool({
 
       return {
         status: "sem_catalogo_estruturado",
-        servico_solicitado: input.servico_principal,
+        servico_solicitado: requestedMain || "catálogo",
         adicionais: input.itens_adicionais || [],
         trechos_base: baseHits,
         observacao:
@@ -69,7 +91,22 @@ export const calcularOrcamento = defineTool({
       };
     }
 
-    const qMain = normalizeText(input.servico_principal);
+    const qMain = normalizeText(requestedMain);
+    if (GENERIC_LIST_TERMS.has(qMain) && (input.itens_adicionais?.length ?? 0) === 0) {
+      return {
+        status: "catalogo_listado",
+        itens_disponiveis: catalog.map((c) => ({
+          nome: c.name,
+          descricao: c.description || null,
+          valor: formatBRL(c.price_cents),
+          duracao_minutos: c.duration_minutes,
+          adicional: c.is_addon,
+        })),
+        instrucao:
+          "Apresente todos os serviços e preços reais acima com clareza ao cliente e pergunte qual deles interessa ou se ele gostaria de ver horários disponíveis para agendar.",
+      };
+    }
+
     const mainMatch =
       catalog.find((i) => !i.is_addon && normalizeText(i.name).includes(qMain)) ||
       catalog.find((i) => !i.is_addon && qMain.includes(normalizeText(i.name))) ||
@@ -87,14 +124,16 @@ export const calcularOrcamento = defineTool({
     if (!mainMatch && matchedAddons.length === 0) {
       return {
         status: "nao_encontrado_no_catalogo",
-        servico_solicitado: input.servico_principal,
+        servico_solicitado: requestedMain || "catálogo",
         itens_disponiveis: catalog.map((c) => ({
           nome: c.name,
+          descricao: c.description || null,
           valor: formatBRL(c.price_cents),
+          duracao_minutos: c.duration_minutes,
           adicional: c.is_addon,
         })),
         instrucao:
-          "O serviço pedido não bateu exatamente com o catálogo. Apresente os serviços oficiais listados acima com seus preços reais.",
+          "O serviço pedido não bateu exatamente com o catálogo. Apresente os serviços oficiais listados acima com seus preços reais e convide o cliente a escolher ou agendar.",
       };
     }
 

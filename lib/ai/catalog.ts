@@ -41,10 +41,10 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
   // Recomendados — do mais barato pro mais caro (Gemini Gratuito no topo)
   // ---------------------------------------------------------------------------
   {
-    id: "google:gemini-2.5-flash-lite",
+    id: "google:gemini-3.1-flash-lite",
     provider: "google",
-    providerModelId: "gemini-2.5-flash-lite",
-    label: "Gemini 2.5 Flash-Lite (Gratuito)",
+    providerModelId: "gemini-3.1-flash-lite",
+    label: "Gemini 3.1 Flash-Lite (Gratuito)",
     description:
       "Ultrarrápido e com maior cota gratuita diária no Google AI Studio. Ideal como fallback de alto volume.",
     contextWindow: 1_048_576,
@@ -59,12 +59,12 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
     freeTierNote: "Gratuito no Google AI Studio (cota diária generosa sem cartão).",
   },
   {
-    id: "google:gemini-2.5-flash",
+    id: "google:gemini-3.8-flash",
     provider: "google",
-    providerModelId: "gemini-2.5-flash",
-    label: "Gemini 2.5 Flash (Padrão Gratuito)",
+    providerModelId: "gemini-3.8-flash",
+    label: "Gemini 3.8 Flash (Padrão Gratuito)",
     description:
-      "Modelo padrão do sistema: gratuito no Google AI Studio, excelente em português, RAG e uso de ferramentas.",
+      "Modelo padrão oficial do Google AI Studio: gratuito, excelente em português, RAG e uso de ferramentas.",
     contextWindow: 1_048_576,
     maxOutputTokens: 65_536,
     inputMicrosPerMillion: 150_000,
@@ -74,7 +74,7 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
     recommended: true,
     pricedAt: CONFERIDO_EM,
     freeTier: true,
-    freeTierNote: "Gratuito no Google AI Studio (até 1.000–1.500 req/dia sem cartão).",
+    freeTierNote: "Gratuito no Google AI Studio (cota diária generosa sem cartão).",
   },
   {
     id: "openrouter:openai/gpt-5.6-luna",
@@ -129,8 +129,9 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
     id: "google:gemini-3.5-flash-lite",
     provider: "google",
     providerModelId: "gemini-3.5-flash-lite",
-    label: "Gemini 3.5 Flash Lite",
-    description: "O mais barato do Google. Serve pra tarefa simples e repetitiva, em volume.",
+    label: "Gemini 3.5 Flash-Lite (Padrão Gratuito)",
+    description:
+      "Modelo padrão oficial: gratuito no Google AI Studio, ultrarrápido (~2s) em português, RAG e ferramentas.",
     contextWindow: 1_048_576,
     maxOutputTokens: 65_536,
     inputMicrosPerMillion: 300_000,
@@ -139,6 +140,8 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
     tier: "economico",
     recommended: true,
     pricedAt: CONFERIDO_EM,
+    freeTier: true,
+    freeTierNote: "Gratuito e ultrarrápido no Google AI Studio (respostas e ferramentas em ~2s).",
   },
   {
     id: "google:gemini-3.7-flash",
@@ -154,6 +157,7 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
     tier: "equilibrado",
     recommended: true,
     pricedAt: CONFERIDO_EM,
+    freeTier: true,
     pricingNote: "Preço promocional. Confira em ai.google.dev antes de contar com ele.",
   },
   {
@@ -326,17 +330,19 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
 ];
 
 /**
- * O modelo padrão do sistema: Google Gemini 2.5 Flash (faixa gratuita oficial
- * do Google AI Studio), mantendo todos os demais provedores selecionáveis no painel.
+ * O modelo padrão do sistema: Google Gemini 3.5 Flash-Lite (faixa gratuita oficial
+ * do Google AI Studio, baixa latência com tool calling), mantendo todos os demais
+ * provedores selecionáveis no painel.
  */
-export const DEFAULT_MODEL_ID: ModelId = "google:gemini-2.5-flash";
+export const DEFAULT_MODEL_ID: ModelId = "google:gemini-3.5-flash-lite";
 
 /**
  * Cadeia de fallback automático entre modelos Gemini gratuitos quando ocorre pico 429.
  */
 export const GEMINI_FREE_FALLBACK_CHAIN: readonly ModelId[] = [
-  "google:gemini-2.5-flash",
-  "google:gemini-2.5-flash-lite",
+  "google:gemini-3.5-flash-lite",
+  "google:gemini-3.1-flash-lite",
+  "google:gemini-3.8-flash",
 ];
 
 /** Índice por id, montado uma vez só no carregamento do módulo. */
@@ -365,7 +371,7 @@ export function listModelsByProvider(provider: AiProviderName): readonly ModelCa
  * gratuito vem em 1º lugar pra evitar custos iniciais desnecessários.
  */
 const PADRAO_POR_PROVEDOR: ReadonlyArray<{ provider: AiProviderName; modelId: ModelId }> = [
-  { provider: "google", modelId: "google:gemini-2.5-flash" },
+  { provider: "google", modelId: "google:gemini-3.5-flash-lite" },
   { provider: "openrouter", modelId: "openrouter:google/gemini-3.7-flash" },
   { provider: "openai", modelId: "openai:gpt-5.6-luna" },
   { provider: "anthropic", modelId: "anthropic:claude-haiku-4-5" },

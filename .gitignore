@@ -71,3 +71,4 @@ __pycache__/
 whatsapp-gateway/node_modules/
 whatsapp-gateway/auth_session/
 backups/
+.cache/

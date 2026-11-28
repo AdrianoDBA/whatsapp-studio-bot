@@ -130,16 +130,18 @@ export async function enviarMensagemManualAction(
       [org.id, conv.id, parsed.data.mensagem, sent.messageId ?? null],
     );
 
+    const shouldPauseBot = parsed.data.pausarBot === true;
+
     await pool.query(
       `UPDATE public.whatsapp_conversations
        SET last_message_at = now(),
            last_message_preview = $1,
-           bot_paused = true,
-           handoff_status = CASE WHEN handoff_status = 'requested' THEN 'in_progress' ELSE handoff_status END,
+           bot_paused = CASE WHEN $2 THEN true ELSE bot_paused END,
+           handoff_status = CASE WHEN $2 AND handoff_status = 'requested' THEN 'in_progress' ELSE handoff_status END,
            unread_count = 0,
            updated_at = now()
-       WHERE id = $2`,
-      [parsed.data.mensagem.slice(0, 200), conv.id],
+       WHERE id = $3`,
+      [parsed.data.mensagem.slice(0, 200), shouldPauseBot, conv.id],
     );
 
     revalidatePath(`/app/${parsed.data.orgSlug}/conversas`);

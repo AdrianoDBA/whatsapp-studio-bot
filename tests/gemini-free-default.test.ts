@@ -4,11 +4,11 @@ import { isRateLimitError } from "@/lib/ai/rate-limit-guard";
 import { alterarModeloAgenteSchema } from "@/lib/agents/model-schema";
 
 describe("Padrão Gemini Gratuito + Guardião Anti-429 + Seletor Multi-Modelo", () => {
-  it("define Gemini 2.5 Flash gratuito como padrão do sistema", () => {
-    expect(DEFAULT_MODEL_ID).toBe("google:gemini-2.5-flash");
+  it("define Gemini 3.5 Flash-Lite gratuito como padrão do sistema", () => {
+    expect(DEFAULT_MODEL_ID).toBe("google:gemini-3.5-flash-lite");
     const entry = getModel(DEFAULT_MODEL_ID);
     expect(entry?.freeTier).toBe(true);
-    expect(GEMINI_FREE_FALLBACK_CHAIN).toContain("google:gemini-2.5-flash-lite");
+    expect(GEMINI_FREE_FALLBACK_CHAIN).toContain("google:gemini-3.1-flash-lite");
   });
 
   it("detecta erros 429 / RESOURCE_EXHAUSTED corretamente", () => {

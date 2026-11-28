@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { runAgent } from "@/lib/agents/engine";
 import type { AgentRunMessage } from "@/lib/agents/schemas";
+import { DEFAULT_MODEL_ID } from "@/lib/ai/catalog";
 import { createImpersonatedClient } from "@/lib/automation/impersonate";
 import { systemPool } from "@/lib/automation/pg";
 import { logError } from "@/lib/logger";
@@ -336,15 +337,35 @@ export async function POST(req: Request) {
               return;
             }
 
-            // Carrega memória consolidada da conversa (últimas 14 mensagens já unificadas após debounce)
-            const historyRes = await innerPool.query(
-              `SELECT direction, content
-               FROM public.whatsapp_messages
-               WHERE conversation_id = $1
-               ORDER BY created_at DESC
-               LIMIT 14`,
-              [conversation.id],
-            );
+            // Carrega serviços ativos e memória consolidada da conversa
+            const [servicesRes, historyRes] = await Promise.all([
+              innerPool.query(
+                `SELECT name, description, price_cents, duration_minutes, is_addon
+                 FROM public.service_items
+                 WHERE organization_id = $1 AND is_active = true
+                 ORDER BY is_addon ASC, name ASC`,
+                [org.id],
+              ),
+              innerPool.query(
+                `SELECT direction, content
+                 FROM public.whatsapp_messages
+                 WHERE conversation_id = $1
+                 ORDER BY created_at DESC
+                 LIMIT 14`,
+                [conversation.id],
+              ),
+            ]);
+
+            const catalogoServicosAtivos = servicesRes.rows.map((s) => ({
+              nome: String(s.name),
+              descricao: s.description ? String(s.description) : null,
+              valor: (Number(s.price_cents || 0) / 100).toLocaleString("pt-BR", {
+                style: "currency",
+                currency: "BRL",
+              }),
+              duracao_minutos: Number(s.duration_minutes || 60),
+              adicional: Boolean(s.is_addon),
+            }));
 
             const historyMessages: AgentRunMessage[] = historyRes.rows
               .reverse()
@@ -366,33 +387,68 @@ export async function POST(req: Request) {
 
             let respostaTexto = "";
             let runId: string | null = null;
+            let lastRunError = "";
 
             if (imp.ok) {
               try {
-                const outcome = await runAgent({
+                const runPayload = {
+                  messages: historyMessages,
+                  data: {
+                    canal: "whatsapp",
+                    conversation_id: conversation.id,
+                    contato_telefone: contactPhone,
+                    contato_nome: senderName,
+                    contato_jid: from,
+                    ...(catalogoServicosAtivos.length > 0
+                      ? { catalogo_servicos_ativos: catalogoServicosAtivos }
+                      : {}),
+                  },
+                };
+
+                let outcome = await runAgent({
                   supabase: imp.sessao.supabase,
                   agent,
                   organization: org,
                   user: { id: imp.sessao.userId, role: imp.sessao.role },
                   triggerKind: "webhook",
-                  input: {
-                    messages: historyMessages,
-                    data: {
-                      canal: "whatsapp",
-                      conversation_id: conversation.id,
-                      contato_telefone: contactPhone,
-                      contato_nome: senderName,
-                      contato_jid: from,
-                    },
-                  },
+                  input: runPayload,
                   modo: "real",
                 });
+
+                // Self-healing: se falhou por falta de chave em outro provedor mas o workspace
+                // já possui chave gratuita do Google Gemini, corrige o agente e re-executa.
+                if (
+                  !outcome.ok &&
+                  !String(agent.model || "").startsWith("google:") &&
+                  outcome.error.toLowerCase().includes("falta cadastrar a chave")
+                ) {
+                  const hasGoogleKey = await innerPool.query(
+                    `SELECT 1 FROM public.credentials WHERE organization_id = $1 AND provider = 'google' LIMIT 1`,
+                    [org.id],
+                  );
+                  if (hasGoogleKey.rows.length > 0) {
+                    await innerPool.query(
+                      `UPDATE public.agents SET model = $1, updated_at = now() WHERE id = $2`,
+                      [DEFAULT_MODEL_ID, agent.id],
+                    );
+                    outcome = await runAgent({
+                      supabase: imp.sessao.supabase,
+                      agent: { ...agent, model: DEFAULT_MODEL_ID },
+                      organization: org,
+                      user: { id: imp.sessao.userId, role: imp.sessao.role },
+                      triggerKind: "webhook",
+                      input: runPayload,
+                      modo: "real",
+                    });
+                  }
+                }
 
                 if (outcome.ok) {
                   respostaTexto = outcome.data.output.trim();
                   runId = outcome.data.runId;
                 } else {
                   runId = outcome.runId;
+                  lastRunError = outcome.error;
                   logError("whatsapp.runAgentFailed", new Error(outcome.error));
                 }
               } finally {
@@ -401,9 +457,13 @@ export async function POST(req: Request) {
             }
 
             if (!respostaTexto) {
-              const nomeAssistente = cfg.assistantName || "Sofia";
-              const nomeEmpresa = cfg.companyName || org.name;
-              respostaTexto = `Olá! Aqui é ${nomeAssistente}, da ${nomeEmpresa}. Recebi sua mensagem e já vou te ajudar! Como posso auxiliar você hoje?`;
+              const nomeAssistente = cfg.assistantName || "Karen";
+              if (lastRunError) {
+                respostaTexto = `Desculpe, tive uma instabilidade técnica momentânea para consultar o sistema (${lastRunError.split(".")[0]}). Nossa equipe já foi sinalizada e você pode tentar novamente em instantes.`;
+              } else {
+                const nomeEmpresa = cfg.companyName || org.name;
+                respostaTexto = `Olá! Aqui é ${nomeAssistente}, da ${nomeEmpresa}. Como posso te ajudar hoje?`;
+              }
             }
 
             const envio = await enviarMensagemWhatsApp({

@@ -2,8 +2,13 @@ import { z } from "zod";
 import { defineTool, falhaDeFerramenta } from "../define-tool";
 
 const inputSchema = z.object({
-  nome_cliente: z.string().min(2).describe("Nome completo do cliente."),
-  telefone: z.string().min(8).describe("Telefone ou WhatsApp do cliente para contato."),
+  nome_cliente: z.string().min(2).describe("Nome completo do cliente (ou primeiro nome informado)."),
+  telefone: z
+    .string()
+    .optional()
+    .describe(
+      "Telefone ou WhatsApp do cliente. Quando estiver no WhatsApp, use o `contato_telefone` recebido no contexto.",
+    ),
   data: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use o formato AAAA-MM-DD").describe("Data da reserva no formato AAAA-MM-DD (ex: 2026-11-30)."),
   horario: z.string().regex(/^\d{2}:\d{2}$/, "Use o formato HH:MM").describe("Horário escolhido no formato HH:MM (ex: 14:30)."),
   servico: z.string().optional().describe("Nome do serviço ou pacote de interesse."),
@@ -51,15 +56,19 @@ export const reservarHorario = defineTool({
     }
 
     const protocol = `AG-${Date.now().toString(36).toUpperCase()}`;
-    const phoneDigits = input.telefone.replace(/\D/g, "") || input.telefone;
+    const rawPhone = input.telefone?.trim() || "";
+    const phoneDigits = rawPhone.replace(/\D/g, "") || rawPhone || "nao-informado";
 
     // Tenta vincular à conversa do WhatsApp se existir
-    const { data: convs } = await ctx.db
-      .from("whatsapp_conversations")
-      .select()
-      .eq("contact_phone", phoneDigits)
-      .limit(1);
-    const conversationId = convs?.[0]?.id ?? null;
+    let conversationId: string | null = null;
+    if (phoneDigits !== "nao-informado") {
+      const { data: convs } = await ctx.db
+        .from("whatsapp_conversations")
+        .select()
+        .eq("contact_phone", phoneDigits)
+        .limit(1);
+      conversationId = convs?.[0]?.id ?? null;
+    }
 
     const { data: inserted, error: errInsert } = await ctx.db
       .from("appointments")
@@ -80,6 +89,13 @@ export const reservarHorario = defineTool({
 
     if (errInsert || !inserted) {
       return falhaDeFerramenta("Não consegui gravar a reserva na agenda agora. Tente novamente.");
+    }
+
+    if (conversationId) {
+      await ctx.db
+        .from("whatsapp_conversations")
+        .update({ lead_stage: "agendado", updated_at: new Date().toISOString() })
+        .eq("id", conversationId);
     }
 
     return {

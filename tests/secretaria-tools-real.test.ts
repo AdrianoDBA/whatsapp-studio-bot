@@ -121,6 +121,37 @@ describe("Ferramentas Reais da Secretária", () => {
     expect(out.total_centavos).toBe(47500);
   });
 
+  it("calcularOrcamento lista todo o catálogo quando chamado sem serviço específico ou com 'todos'", async () => {
+    const ctx = mockToolContext({
+      service_items: [
+        { name: "LLM Personal (Avaliação)", description: "Avaliação sob medida", price_cents: 50000, duration_minutes: 60, is_addon: false, is_active: true },
+        { name: "SaaS (Avaliação)", description: null, price_cents: 65000, duration_minutes: 60, is_addon: false, is_active: true },
+      ],
+    });
+
+    const out = (await calcularOrcamento.run({ servico_principal: "todos" }, ctx)) as any;
+    expect(out.status).toBe("catalogo_listado");
+    expect(out.itens_disponiveis).toHaveLength(2);
+    expect(out.itens_disponiveis[0].nome).toBe("LLM Personal (Avaliação)");
+  });
+
+  it("reservarHorario aceita reserva mesmo sem telefone explícito no argumento", async () => {
+    const ctx = mockToolContext({ appointments: [], blocked_dates: [] });
+
+    const out = (await reservarHorario.run(
+      {
+        nome_cliente: "Maria Teste",
+        data: "2026-11-30",
+        horario: "10:00",
+        servico: "LLM Personal (Avaliação)",
+      },
+      ctx,
+    )) as any;
+
+    expect(out.sucesso).toBe(true);
+    expect(out.protocolo).toMatch(/^AG-/);
+  });
+
   it("solicitarHumano pausa contato e chama acao.whatsappDono", async () => {
     const ctx = mockToolContext({ whatsapp_conversations: [] });
 
