@@ -3,6 +3,92 @@ export type Json = string | number | boolean | null | { [key: string]: Json | un
 export type Database = {
   public: {
     Tables: {
+      agent_records: {
+        Row: {
+          agent_id: string | null;
+          appointment_id: string | null;
+          contact_name: string | null;
+          contact_phone: string | null;
+          conversation_id: string | null;
+          created_at: string;
+          data: Json;
+          due_date: string | null;
+          due_time: string | null;
+          id: string;
+          organization_id: string;
+          record_type: string;
+          status: string;
+          summary: string | null;
+          title: string;
+          updated_at: string;
+        };
+        Insert: {
+          agent_id?: string | null;
+          appointment_id?: string | null;
+          contact_name?: string | null;
+          contact_phone?: string | null;
+          conversation_id?: string | null;
+          created_at?: string;
+          data?: Json;
+          due_date?: string | null;
+          due_time?: string | null;
+          id?: string;
+          organization_id: string;
+          record_type?: string;
+          status?: string;
+          summary?: string | null;
+          title: string;
+          updated_at?: string;
+        };
+        Update: {
+          agent_id?: string | null;
+          appointment_id?: string | null;
+          contact_name?: string | null;
+          contact_phone?: string | null;
+          conversation_id?: string | null;
+          created_at?: string;
+          data?: Json;
+          due_date?: string | null;
+          due_time?: string | null;
+          id?: string;
+          organization_id?: string;
+          record_type?: string;
+          status?: string;
+          summary?: string | null;
+          title?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "agent_records_agent_id_fkey";
+            columns: ["agent_id"];
+            isOneToOne: false;
+            referencedRelation: "agents";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "agent_records_appointment_id_fkey";
+            columns: ["appointment_id"];
+            isOneToOne: false;
+            referencedRelation: "appointments";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "agent_records_conversation_id_fkey";
+            columns: ["conversation_id"];
+            isOneToOne: false;
+            referencedRelation: "whatsapp_conversations";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "agent_records_organization_id_fkey";
+            columns: ["organization_id"];
+            isOneToOne: false;
+            referencedRelation: "organizations";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       agent_run_steps: {
         Row: {
           cost_micros: number | null;
@@ -234,12 +320,15 @@ export type Database = {
       };
       appointments: {
         Row: {
+          agent_id: string | null;
+          category: string;
           client_name: string;
           client_phone: string;
           conversation_id: string | null;
           created_at: string;
           duration_minutes: number;
           id: string;
+          metadata: Json;
           notes: string | null;
           organization_id: string;
           protocol: string;
@@ -252,12 +341,15 @@ export type Database = {
           updated_at: string;
         };
         Insert: {
+          agent_id?: string | null;
+          category?: string;
           client_name: string;
           client_phone: string;
           conversation_id?: string | null;
           created_at?: string;
           duration_minutes?: number;
           id?: string;
+          metadata?: Json;
           notes?: string | null;
           organization_id: string;
           protocol: string;
@@ -270,12 +362,15 @@ export type Database = {
           updated_at?: string;
         };
         Update: {
+          agent_id?: string | null;
+          category?: string;
           client_name?: string;
           client_phone?: string;
           conversation_id?: string | null;
           created_at?: string;
           duration_minutes?: number;
           id?: string;
+          metadata?: Json;
           notes?: string | null;
           organization_id?: string;
           protocol?: string;
@@ -288,6 +383,13 @@ export type Database = {
           updated_at?: string;
         };
         Relationships: [
+          {
+            foreignKeyName: "appointments_agent_id_fkey";
+            columns: ["agent_id"];
+            isOneToOne: false;
+            referencedRelation: "agents";
+            referencedColumns: ["id"];
+          },
           {
             foreignKeyName: "appointments_conversation_id_fkey";
             columns: ["conversation_id"];
@@ -1367,6 +1469,7 @@ export type Database = {
       };
       whatsapp_conversations: {
         Row: {
+          active_agent_id: string | null;
           bot_paused: boolean;
           contact_jid: string;
           contact_name: string | null;
@@ -1377,6 +1480,7 @@ export type Database = {
           handoff_requested_at: string | null;
           handoff_status: string;
           id: string;
+          instance_id: string | null;
           last_message_at: string;
           last_message_preview: string | null;
           lead_notes: string | null;
@@ -1386,6 +1490,7 @@ export type Database = {
           updated_at: string;
         };
         Insert: {
+          active_agent_id?: string | null;
           bot_paused?: boolean;
           contact_jid: string;
           contact_name?: string | null;
@@ -1396,6 +1501,7 @@ export type Database = {
           handoff_requested_at?: string | null;
           handoff_status?: string;
           id?: string;
+          instance_id?: string | null;
           last_message_at?: string;
           last_message_preview?: string | null;
           lead_notes?: string | null;
@@ -1405,6 +1511,7 @@ export type Database = {
           updated_at?: string;
         };
         Update: {
+          active_agent_id?: string | null;
           bot_paused?: boolean;
           contact_jid?: string;
           contact_name?: string | null;
@@ -1415,6 +1522,7 @@ export type Database = {
           handoff_requested_at?: string | null;
           handoff_status?: string;
           id?: string;
+          instance_id?: string | null;
           last_message_at?: string;
           last_message_preview?: string | null;
           lead_notes?: string | null;
@@ -1424,6 +1532,20 @@ export type Database = {
           updated_at?: string;
         };
         Relationships: [
+          {
+            foreignKeyName: "whatsapp_conversations_active_agent_id_fkey";
+            columns: ["active_agent_id"];
+            isOneToOne: false;
+            referencedRelation: "agents";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "whatsapp_conversations_instance_id_fkey";
+            columns: ["instance_id"];
+            isOneToOne: false;
+            referencedRelation: "whatsapp_instances";
+            referencedColumns: ["id"];
+          },
           {
             foreignKeyName: "whatsapp_conversations_organization_id_fkey";
             columns: ["organization_id"];
@@ -1435,6 +1557,7 @@ export type Database = {
       };
       whatsapp_instances: {
         Row: {
+          agent_id: string | null;
           auto_followup_enabled: boolean;
           auto_reminders_enabled: boolean;
           bot_enabled: boolean;
@@ -1453,10 +1576,12 @@ export type Database = {
           phone_number: string | null;
           provider: string;
           qr_code: string | null;
+          session_key: string;
           status: string;
           updated_at: string;
         };
         Insert: {
+          agent_id?: string | null;
           auto_followup_enabled?: boolean;
           auto_reminders_enabled?: boolean;
           bot_enabled?: boolean;
@@ -1475,10 +1600,12 @@ export type Database = {
           phone_number?: string | null;
           provider?: string;
           qr_code?: string | null;
+          session_key: string;
           status?: string;
           updated_at?: string;
         };
         Update: {
+          agent_id?: string | null;
           auto_followup_enabled?: boolean;
           auto_reminders_enabled?: boolean;
           bot_enabled?: boolean;
@@ -1497,14 +1624,22 @@ export type Database = {
           phone_number?: string | null;
           provider?: string;
           qr_code?: string | null;
+          session_key?: string;
           status?: string;
           updated_at?: string;
         };
         Relationships: [
           {
+            foreignKeyName: "whatsapp_instances_agent_id_fkey";
+            columns: ["agent_id"];
+            isOneToOne: false;
+            referencedRelation: "agents";
+            referencedColumns: ["id"];
+          },
+          {
             foreignKeyName: "whatsapp_instances_organization_id_fkey";
             columns: ["organization_id"];
-            isOneToOne: true;
+            isOneToOne: false;
             referencedRelation: "organizations";
             referencedColumns: ["id"];
           },

@@ -2,51 +2,58 @@ import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { listAgents } from "@/lib/agents/queries";
+import { getToolCatalog } from "@/lib/agents/tools";
 import { hasAnyAiCredential } from "@/lib/ai";
+import { getModel } from "@/lib/ai/catalog";
 import { requireOrgMember } from "@/lib/auth/guards";
 import { createClient } from "@/lib/supabase/server";
-import { AgentsTable } from "./agents-table";
+import { AgentesClient } from "./agentes-client";
 
 type Props = { params: Promise<{ orgSlug: string }> };
 
 export const metadata = { title: "Agentes" };
 
-/**
- * A lista de agentes do workspace.
- *
- * Qualquer membro VÊ a lista (e consegue rodar no playground). Cadastrar
- * chave de IA é de dono/admin — quem não é simplesmente não vê o botão.
- */
 export default async function AgentsPage({ params }: Props) {
   const { orgSlug } = await params;
   const { org, role } = await requireOrgMember({ orgSlug });
 
   const podeAdministrar = role === "owner" || role === "admin";
   const supabase = await createClient();
-  const [agents, temChave] = await Promise.all([
+  const [agents, temChave, { data: instances }] = await Promise.all([
     listAgents(org.id),
     hasAnyAiCredential(org.id, supabase),
+    supabase
+      .from("whatsapp_instances")
+      .select("id, instance_name, phone_number, status, agent_id")
+      .eq("organization_id", org.id)
+      .order("created_at", { ascending: true }),
   ]);
 
-  const linhas = agents.map((a) => ({ ...a, toolCount: a.tools.length }));
+  const cardItems = agents.map((agent) => {
+    const ficha = getModel(agent.model);
+    const linked = (instances ?? [])
+      .filter((inst) => inst.agent_id === agent.id)
+      .map((inst) => ({
+        id: inst.id,
+        label: inst.instance_name || "WhatsApp",
+        phoneNumber: inst.phone_number,
+        status: inst.status,
+      }));
+    return {
+      ...agent,
+      modelLabel: ficha?.freeTier ? `${ficha.label} (Grátis)` : (ficha?.label ?? agent.model),
+      isFreeModel: Boolean(ficha?.freeTier),
+      linkedNumbers: linked,
+    };
+  });
 
   return (
-    <div className="space-y-8">
-      <div className="space-y-1.5">
-        <span className="label-mono">/ agentes</span>
-        <h1 className="font-semibold text-3xl tracking-tight">Agentes</h1>
-        <p className="text-muted-foreground text-sm">
-          Um agente é uma inteligência artificial com instruções personalizadas e ferramentas
-          conectadas ao WhatsApp e aos canais de atendimento do seu negócio.
-        </p>
-      </div>
-
+    <div className="space-y-6">
       {!temChave && (
-        <Card className="border-dashed">
-          <CardContent className="flex flex-wrap items-center justify-between gap-3 p-5">
-            <p className="text-sm">
-              Nenhuma chave de IA cadastrada ainda — os agentes não vão conseguir rodar até alguém
-              cadastrar uma.
+        <Card className="border-amber-500/40 bg-amber-500/5">
+          <CardContent className="flex flex-wrap items-center justify-between gap-3 p-4">
+            <p className="text-xs sm:text-sm">
+              Nenhuma chave de IA cadastrada ainda — cadastre sua chave gratuita do Google Gemini para os agentes responderem.
             </p>
             {podeAdministrar && (
               <Button
@@ -62,7 +69,12 @@ export default async function AgentsPage({ params }: Props) {
         </Card>
       )}
 
-      <AgentsTable orgSlug={orgSlug} agents={linhas} />
+      <AgentesClient
+        orgSlug={orgSlug}
+        agents={cardItems}
+        toolCatalog={getToolCatalog()}
+        podeAdministrar={podeAdministrar}
+      />
     </div>
   );
 }

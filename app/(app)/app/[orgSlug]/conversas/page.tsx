@@ -12,12 +12,19 @@ export default async function ConversasPage({ params }: Props) {
 
   const supabase = await createClient();
 
-  const { data: conversations } = await supabase
-    .from("whatsapp_conversations")
-    .select("*")
-    .eq("organization_id", org.id)
-    .order("last_message_at", { ascending: false })
-    .limit(100);
+  const [{ data: conversations }, { data: agents }] = await Promise.all([
+    supabase
+      .from("whatsapp_conversations")
+      .select("*")
+      .eq("organization_id", org.id)
+      .order("last_message_at", { ascending: false })
+      .limit(100),
+    supabase
+      .from("agents")
+      .select("id, name, slug, status")
+      .eq("organization_id", org.id)
+      .order("name", { ascending: true }),
+  ]);
 
   const firstId = conversations?.[0]?.id ?? null;
   const { data: initialMessages } = firstId
@@ -38,6 +45,7 @@ export default async function ConversasPage({ params }: Props) {
       orgSlug={orgSlug}
       initialConversations={conversations ?? []}
       initialMessages={initialMessages ?? []}
+      agents={agents ?? []}
     />
   );
 }

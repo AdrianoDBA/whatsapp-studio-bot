@@ -9,12 +9,15 @@ export type SendWhatsAppResult =
 
 /**
  * Sends a WhatsApp text message using the organization's configured provider
- * (Baileys local gateway or official Meta Cloud API).
+ * (Baileys local gateway or official Meta Cloud API), targeting a specific
+ * instanceId or sessionKey when multiple numbers exist.
  */
 export async function enviarMensagemWhatsApp(params: {
   organizationId: string;
   to: string;
   text: string;
+  instanceId?: string;
+  sessionKey?: string;
 }): Promise<SendWhatsAppResult> {
   const cleanText = params.text.trim();
   if (!cleanText) {
@@ -22,13 +25,30 @@ export async function enviarMensagemWhatsApp(params: {
   }
 
   const pool = systemPool();
-  const res = await pool.query(
-    `SELECT provider, status, cloud_phone_number_id, cloud_access_token
-     FROM public.whatsapp_instances
-     WHERE organization_id = $1
-     LIMIT 1`,
-    [params.organizationId],
-  );
+  const res = params.instanceId
+    ? await pool.query(
+        `SELECT id, session_key, provider, status, cloud_phone_number_id, cloud_access_token
+         FROM public.whatsapp_instances
+         WHERE organization_id = $1 AND id = $2
+         LIMIT 1`,
+        [params.organizationId, params.instanceId],
+      )
+    : params.sessionKey
+      ? await pool.query(
+          `SELECT id, session_key, provider, status, cloud_phone_number_id, cloud_access_token
+           FROM public.whatsapp_instances
+           WHERE organization_id = $1 AND session_key = $2
+           LIMIT 1`,
+          [params.organizationId, params.sessionKey],
+        )
+      : await pool.query(
+          `SELECT id, session_key, provider, status, cloud_phone_number_id, cloud_access_token
+           FROM public.whatsapp_instances
+           WHERE organization_id = $1
+           ORDER BY created_at ASC
+           LIMIT 1`,
+          [params.organizationId],
+        );
 
   const inst = res.rows[0];
   const provider: "baileys" | "cloud_api" =
@@ -88,8 +108,9 @@ export async function enviarMensagemWhatsApp(params: {
   }
 
   // Baileys Gateway
+  const targetSession = String(params.sessionKey || inst?.session_key || params.organizationId);
   try {
-    const gwRes = await fetch(`${GATEWAY_URL}/session/${params.organizationId}/send`, {
+    const gwRes = await fetch(`${GATEWAY_URL}/session/${encodeURIComponent(targetSession)}/send`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ to: params.to, text: cleanText }),
@@ -130,9 +151,10 @@ export async function notificarDonoWhatsApp(params: {
 }): Promise<{ ok: true; skipped?: string } | { ok: false; error: string }> {
   const pool = systemPool();
   const res = await pool.query(
-    `SELECT owner_notify_phone, notify_handoff, notify_daily_summary
+    `SELECT id, session_key, owner_notify_phone, notify_handoff, notify_daily_summary
      FROM public.whatsapp_instances
-     WHERE organization_id = $1
+     WHERE organization_id = $1 AND owner_notify_phone IS NOT NULL
+     ORDER BY created_at ASC
      LIMIT 1`,
     [params.organizationId],
   );
@@ -158,6 +180,8 @@ export async function notificarDonoWhatsApp(params: {
     organizationId: params.organizationId,
     to: phone,
     text: params.text,
+    instanceId: row?.id ? String(row.id) : undefined,
+    sessionKey: row?.session_key ? String(row.session_key) : undefined,
   });
 
   if (!sent.ok) {
@@ -174,9 +198,11 @@ export async function enviarPresencaWhatsApp(params: {
   organizationId: string;
   to: string;
   state: "composing" | "paused";
+  sessionKey?: string;
 }): Promise<void> {
+  const targetSession = params.sessionKey || params.organizationId;
   try {
-    await fetch(`${GATEWAY_URL}/session/${params.organizationId}/presence`, {
+    await fetch(`${GATEWAY_URL}/session/${encodeURIComponent(targetSession)}/presence`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ to: params.to, state: params.state }),

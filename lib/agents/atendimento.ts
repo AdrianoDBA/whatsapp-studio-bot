@@ -26,6 +26,9 @@ export const atendimentoAgente: AgentBlueprint = {
     "consultar-disponibilidade",
     "reservar-horario",
     "calcular-orcamento",
+    "salvar-registro",
+    "consultar-registros",
+    "transferir-agente",
     "solicitar-humano",
   ],
 };

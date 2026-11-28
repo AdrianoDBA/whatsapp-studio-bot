@@ -26,6 +26,14 @@ function normalizeContactPhone(from: string): string {
   return base.replace(/\D/g, "") || base;
 }
 
+type InstanceRouteRow = {
+  id: string;
+  session_key: string;
+  agent_id: string | null;
+  bot_enabled: boolean;
+  cloud_access_token: string | null;
+};
+
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const mode = searchParams.get("hub.mode");
@@ -114,24 +122,63 @@ export async function POST(req: Request) {
     const rawText = incomingText.trim();
     const contactPhone = normalizeContactPhone(from);
 
-    // Processa em segundo plano com transcrição multimodal (se houver mídia),
-    // gravação na Inbox e agrupamento de mensagens picadas (debounce).
+    // Processa em segundo plano com transcrição multimodal, seleção de instância/agente
+    // e agrupamento de mensagens picadas (debounce).
     (async () => {
       const pool = systemPool();
       try {
-        // 1. Resolve a organização (por UUID, slug ou cloud_phone_number_id da Meta)
+        // 1. Resolve a instância + organização correspondente ao número/sessão
         let orgRow: { id: string; slug: string; name: string } | undefined;
+        let matchedInstance: InstanceRouteRow | undefined;
 
         if (isCloudApi) {
           const byPhone = await pool.query(
-            `SELECT o.id, o.slug, o.name
+            `SELECT o.id, o.slug, o.name,
+                    wi.id AS wi_id, wi.session_key AS wi_session_key,
+                    wi.agent_id AS wi_agent_id, wi.bot_enabled AS wi_bot_enabled,
+                    wi.cloud_access_token AS wi_cloud_access_token
              FROM public.whatsapp_instances wi
              JOIN public.organizations o ON o.id = wi.organization_id
              WHERE wi.cloud_phone_number_id = $1
              LIMIT 1`,
             [sessionId],
           );
-          orgRow = byPhone.rows[0];
+          const row = byPhone.rows[0];
+          if (row) {
+            orgRow = { id: row.id, slug: row.slug, name: row.name };
+            matchedInstance = {
+              id: row.wi_id,
+              session_key: row.wi_session_key,
+              agent_id: row.wi_agent_id,
+              bot_enabled: row.wi_bot_enabled,
+              cloud_access_token: row.wi_cloud_access_token,
+            };
+          }
+        }
+
+        if (!orgRow) {
+          const bySessionKey = await pool.query(
+            `SELECT o.id, o.slug, o.name,
+                    wi.id AS wi_id, wi.session_key AS wi_session_key,
+                    wi.agent_id AS wi_agent_id, wi.bot_enabled AS wi_bot_enabled,
+                    wi.cloud_access_token AS wi_cloud_access_token
+             FROM public.whatsapp_instances wi
+             JOIN public.organizations o ON o.id = wi.organization_id
+             WHERE wi.session_key = $1
+             LIMIT 1`,
+            [sessionId],
+          );
+          const row = bySessionKey.rows[0];
+          if (row) {
+            orgRow = { id: row.id, slug: row.slug, name: row.name };
+            matchedInstance = {
+              id: row.wi_id,
+              session_key: row.wi_session_key,
+              agent_id: row.wi_agent_id,
+              bot_enabled: row.wi_bot_enabled,
+              cloud_access_token: row.wi_cloud_access_token,
+            };
+          }
         }
 
         if (!orgRow) {
@@ -159,14 +206,24 @@ export async function POST(req: Request) {
 
         const org = { id: orgRow.id, slug: orgRow.slug, name: orgRow.name };
 
+        if (!matchedInstance) {
+          const instRes = await pool.query(
+            `SELECT id, session_key, agent_id, bot_enabled, cloud_access_token
+             FROM public.whatsapp_instances
+             WHERE organization_id = $1
+             ORDER BY created_at ASC
+             LIMIT 1`,
+            [org.id],
+          );
+          matchedInstance = instRes.rows[0] as InstanceRouteRow | undefined;
+        }
+
+        const activeSessionKey = matchedInstance?.session_key || org.id;
+
         // 2. Se veio áudio/imagem da Meta Cloud API, baixa os bytes agora
         let mediaToProcess: WhatsAppIncomingMedia | null = inlineMedia;
         if (!mediaToProcess && cloudMediaRef) {
-          const tokenRes = await pool.query(
-            `SELECT cloud_access_token FROM public.whatsapp_instances WHERE organization_id = $1 LIMIT 1`,
-            [org.id],
-          );
-          const accessToken = tokenRes.rows[0]?.cloud_access_token as string | undefined;
+          const accessToken = matchedInstance?.cloud_access_token || undefined;
           if (accessToken) {
             mediaToProcess = await baixarMidiaMetaCloud({
               mediaId: cloudMediaRef.id,
@@ -220,24 +277,34 @@ export async function POST(req: Request) {
         const convRes = await pool.query(
           `INSERT INTO public.whatsapp_conversations (
              organization_id, contact_phone, contact_jid, contact_name,
-             last_message_at, last_message_preview, unread_count
+             instance_id, last_message_at, last_message_preview, unread_count
            )
-           VALUES ($1, $2, $3, $4, now(), $5, 1)
+           VALUES ($1, $2, $3, $4, $5, now(), $6, 1)
            ON CONFLICT (organization_id, contact_phone) DO UPDATE SET
              contact_jid = EXCLUDED.contact_jid,
              contact_name = COALESCE(NULLIF(EXCLUDED.contact_name, 'Cliente'), public.whatsapp_conversations.contact_name, EXCLUDED.contact_name),
+             instance_id = COALESCE(EXCLUDED.instance_id, public.whatsapp_conversations.instance_id),
              last_message_at = now(),
              last_message_preview = EXCLUDED.last_message_preview,
              unread_count = public.whatsapp_conversations.unread_count + 1,
              updated_at = now()
-           RETURNING id, bot_paused, handoff_status`,
-          [org.id, contactPhone, from, senderName, cleanText.slice(0, 200)],
+           RETURNING id, bot_paused, handoff_status, active_agent_id, instance_id`,
+          [
+            org.id,
+            contactPhone,
+            from,
+            senderName,
+            matchedInstance?.id ?? null,
+            cleanText.slice(0, 200),
+          ],
         );
 
         const conversation = convRes.rows[0] as {
           id: string;
           bot_paused: boolean;
           handoff_status: string;
+          active_agent_id: string | null;
+          instance_id: string | null;
         };
 
         await pool.query(
@@ -249,13 +316,9 @@ export async function POST(req: Request) {
         );
 
         // 4. Verifica travas de pausa: global (instância) e individual (por contato)
-        const instRes = await pool.query(
-          `SELECT bot_enabled FROM public.whatsapp_instances WHERE organization_id = $1 LIMIT 1`,
-          [org.id],
-        );
-        if (instRes.rows.length > 0 && instRes.rows[0].bot_enabled === false) {
+        if (matchedInstance && matchedInstance.bot_enabled === false) {
           console.log(
-            `[webhook/whatsapp] Bot global desligado (org=${org.id}). Mensagem salva na Inbox.`,
+            `[webhook/whatsapp] Bot desligado na instância ${activeSessionKey} (org=${org.id}). Mensagem salva na Inbox.`,
           );
           return;
         }
@@ -277,49 +340,96 @@ export async function POST(req: Request) {
           organizationId: org.id,
           to: from,
           state: "composing",
+          sessionKey: activeSessionKey,
         });
 
         const debounceKey = `${org.id}:${contactPhone}`;
         agendarRespostaComDebounce(debounceKey, getWhatsAppDebounceMs(), async () => {
           const innerPool = systemPool();
           try {
-            // Re-verifica se humano pausou durante a janela de debounce
+            // Re-verifica se humano pausou ou mudou o agente durante a janela de debounce
             const [recheckInst, recheckConv] = await Promise.all([
+              matchedInstance
+                ? innerPool.query(
+                    `SELECT id, session_key, agent_id, bot_enabled FROM public.whatsapp_instances WHERE id = $1 LIMIT 1`,
+                    [matchedInstance.id],
+                  )
+                : innerPool.query(
+                    `SELECT id, session_key, agent_id, bot_enabled FROM public.whatsapp_instances WHERE organization_id = $1 ORDER BY created_at ASC LIMIT 1`,
+                    [org.id],
+                  ),
               innerPool.query(
-                `SELECT bot_enabled FROM public.whatsapp_instances WHERE organization_id = $1 LIMIT 1`,
-                [org.id],
-              ),
-              innerPool.query(
-                `SELECT bot_paused FROM public.whatsapp_conversations WHERE id = $1 LIMIT 1`,
+                `SELECT bot_paused, active_agent_id, instance_id FROM public.whatsapp_conversations WHERE id = $1 LIMIT 1`,
                 [conversation.id],
               ),
             ]);
 
+            const currentInstance = recheckInst.rows[0] as
+              | { id: string; session_key: string; agent_id: string | null; bot_enabled: boolean }
+              | undefined;
+            const currentConv = recheckConv.rows[0] as
+              | { bot_paused: boolean; active_agent_id: string | null; instance_id: string | null }
+              | undefined;
+            const replySessionKey = currentInstance?.session_key || activeSessionKey;
+            const replyInstanceId = currentInstance?.id || matchedInstance?.id;
+
             if (
-              (recheckInst.rows.length > 0 && recheckInst.rows[0].bot_enabled === false) ||
-              recheckConv.rows[0]?.bot_paused
+              (currentInstance && currentInstance.bot_enabled === false) ||
+              currentConv?.bot_paused
             ) {
               await enviarPresencaWhatsApp({
                 organizationId: org.id,
                 to: from,
                 state: "paused",
+                sessionKey: replySessionKey,
               });
               return;
             }
 
-            // Localiza o agente ativo de atendimento
-            const agentRowRes = await innerPool.query(
-              `SELECT *
-               FROM public.agents
-               WHERE organization_id = $1 AND (slug = 'atendimento' OR status = 'active')
-               ORDER BY (slug = 'atendimento') DESC, created_at ASC
-               LIMIT 1`,
-              [org.id],
-            );
-            const agent = agentRowRes.rows[0];
+            // Resolução Multi-Agente (mesmo número OU vários números):
+            // 1) Agente ativo atribuído à conversa (via transferência ou escolha na Inbox)
+            // 2) Agente padrão vinculado a este número do WhatsApp (whatsapp_instances.agent_id)
+            // 3) Agente 'atendimento' ou primeiro agente ativo do workspace
+            let agent: any = null;
+            const candidateAgentIds = [
+              currentConv?.active_agent_id,
+              currentInstance?.agent_id,
+            ].filter((id): id is string => Boolean(id));
+
+            for (const candidateId of candidateAgentIds) {
+              const candRes = await innerPool.query(
+                `SELECT * FROM public.agents WHERE id = $1 AND organization_id = $2 AND status = 'active' LIMIT 1`,
+                [candidateId, org.id],
+              );
+              if (candRes.rows[0]) {
+                agent = candRes.rows[0];
+                break;
+              }
+            }
+
+            if (!agent) {
+              const agentRowRes = await innerPool.query(
+                `SELECT *
+                 FROM public.agents
+                 WHERE organization_id = $1 AND (slug = 'atendimento' OR status = 'active')
+                 ORDER BY (status = 'active') DESC, (slug = 'atendimento') DESC, created_at ASC
+                 LIMIT 1`,
+                [org.id],
+              );
+              agent = agentRowRes.rows[0];
+            }
+
             if (!agent) {
               logError("whatsapp.noAgent", new Error(`Nenhum agente encontrado para org ${org.id}`));
               return;
+            }
+
+            // Garante que a conversa exiba na Inbox qual agente assumiu o atendimento
+            if (!currentConv?.active_agent_id) {
+              await innerPool.query(
+                `UPDATE public.whatsapp_conversations SET active_agent_id = $1 WHERE id = $2 AND active_agent_id IS NULL`,
+                [agent.id, conversation.id],
+              );
             }
 
             const cfg = (agent.config || {}) as {
@@ -333,12 +443,13 @@ export async function POST(req: Request) {
                 organizationId: org.id,
                 to: from,
                 state: "paused",
+                sessionKey: replySessionKey,
               });
               return;
             }
 
-            // Carrega serviços ativos e memória consolidada da conversa
-            const [servicesRes, historyRes] = await Promise.all([
+            // Carrega serviços ativos, histórico da conversa e colegas de equipe disponíveis
+            const [servicesRes, historyRes, teamAgentsRes] = await Promise.all([
               innerPool.query(
                 `SELECT name, description, price_cents, duration_minutes, is_addon
                  FROM public.service_items
@@ -354,6 +465,13 @@ export async function POST(req: Request) {
                  LIMIT 14`,
                 [conversation.id],
               ),
+              innerPool.query(
+                `SELECT slug, name, description
+                 FROM public.agents
+                 WHERE organization_id = $1 AND status = 'active' AND id <> $2
+                 ORDER BY name ASC`,
+                [org.id, agent.id],
+              ),
             ]);
 
             const catalogoServicosAtivos = servicesRes.rows.map((s) => ({
@@ -365,6 +483,12 @@ export async function POST(req: Request) {
               }),
               duracao_minutos: Number(s.duration_minutes || 60),
               adicional: Boolean(s.is_addon),
+            }));
+
+            const equipeAgentesDisponiveis = teamAgentsRes.rows.map((t) => ({
+              slug: String(t.slug),
+              nome: String(t.name),
+              especialidade: t.description ? String(t.description) : null,
             }));
 
             const historyMessages: AgentRunMessage[] = historyRes.rows
@@ -395,12 +519,16 @@ export async function POST(req: Request) {
                   messages: historyMessages,
                   data: {
                     canal: "whatsapp",
+                    agente_atual: { slug: agent.slug, nome: agent.name },
                     conversation_id: conversation.id,
                     contato_telefone: contactPhone,
                     contato_nome: senderName,
                     contato_jid: from,
                     ...(catalogoServicosAtivos.length > 0
                       ? { catalogo_servicos_ativos: catalogoServicosAtivos }
+                      : {}),
+                    ...(equipeAgentesDisponiveis.length > 0
+                      ? { equipe_agentes_disponiveis: equipeAgentesDisponiveis }
                       : {}),
                   },
                 };
@@ -457,7 +585,7 @@ export async function POST(req: Request) {
             }
 
             if (!respostaTexto) {
-              const nomeAssistente = cfg.assistantName || "Karen";
+              const nomeAssistente = cfg.assistantName || agent.name || "Atendente Virtual";
               if (lastRunError) {
                 respostaTexto = `Desculpe, tive uma instabilidade técnica momentânea para consultar o sistema (${lastRunError.split(".")[0]}). Nossa equipe já foi sinalizada e você pode tentar novamente em instantes.`;
               } else {
@@ -470,12 +598,15 @@ export async function POST(req: Request) {
               organizationId: org.id,
               to: from,
               text: respostaTexto,
+              instanceId: replyInstanceId,
+              sessionKey: replySessionKey,
             });
 
             await enviarPresencaWhatsApp({
               organizationId: org.id,
               to: from,
               state: "paused",
+              sessionKey: replySessionKey,
             });
 
             if (!envio.ok) {

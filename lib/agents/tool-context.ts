@@ -93,6 +93,15 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
  */
 function criarAcessos(supabase: SupabaseClient<Database>, organizationId: string) {
   return {
+    agent_records: {
+      select: () =>
+        supabase.from("agent_records").select("*").eq("organization_id", organizationId),
+      insert: (values: Omit<TablesInsert<"agent_records">, "organization_id">) =>
+        supabase.from("agent_records").insert({ ...values, organization_id: organizationId }),
+      update: (patch: Omit<TablesUpdate<"agent_records">, "organization_id">) =>
+        supabase.from("agent_records").update(patch).eq("organization_id", organizationId),
+      delete: () => supabase.from("agent_records").delete().eq("organization_id", organizationId),
+    },
     agent_run_steps: {
       select: () =>
         supabase.from("agent_run_steps").select("*").eq("organization_id", organizationId),

@@ -28,3 +28,9 @@ export const atualizarLeadCrmSchema = z.object({
   leadStage: z.enum(LEAD_STAGES),
   leadNotes: z.string().max(2000).optional(),
 });
+
+export const trocarAgenteConversaSchema = z.object({
+  orgSlug: z.string().min(1),
+  conversationId: z.string().uuid(),
+  agentId: z.string().uuid().nullable(),
+});

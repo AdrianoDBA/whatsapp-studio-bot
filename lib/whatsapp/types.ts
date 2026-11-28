@@ -4,6 +4,8 @@ export type WhatsAppStatus = "disconnected" | "connecting" | "connected" | "qr_r
 export type WhatsAppInstance = {
   id: string;
   organization_id: string;
+  session_key: string;
+  agent_id: string | null;
   phone_number: string | null;
   instance_name: string | null;
   provider: WhatsAppProvider;

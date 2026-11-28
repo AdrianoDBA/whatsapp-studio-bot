@@ -1,29 +1,26 @@
-import { ArrowLeftIcon, MessageSquareIcon, PlayIcon, WrenchIcon } from "lucide-react";
+import { ArrowLeftIcon, MessageSquareIcon, PlayIcon } from "lucide-react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { getAgentBySlug } from "@/lib/agents/queries";
 import { getToolCatalog } from "@/lib/agents/tools";
 import type { AgentStatus } from "@/lib/agents/types";
 import { listConfiguredAiProviders } from "@/lib/ai";
 import { getModel } from "@/lib/ai/catalog";
 import { requireOrgMember } from "@/lib/auth/guards";
-import { formatPricePerMTok, formatTokens } from "@/lib/format";
 import { getProviderInfo } from "@/lib/secrets/providers";
 import { createClient } from "@/lib/supabase/server";
-import { ModelSelector } from "./model-selector";
-import { SecretaryCustomizer } from "./secretary-customizer";
+import { AgentPanelTabs } from "./agent-panel-tabs";
 
 type Props = { params: Promise<{ orgSlug: string; slug: string }> };
 
-export const metadata = { title: "Agente de Atendimento" };
+export const metadata = { title: "Configurar Agente" };
 
-const situacaoLabel: Record<AgentStatus, string> = {
-  draft: "Rascunho",
-  active: "No ar",
-  archived: "Aposentado",
+const statusLabel: Record<AgentStatus, string> = {
+  draft: "Pausado",
+  active: "Ativo",
+  archived: "Arquivado",
 };
 
 export default async function AgentEditorPage({ params }: Props) {
@@ -47,48 +44,41 @@ export default async function AgentEditorPage({ params }: Props) {
       .order("name", { ascending: true }),
   ]);
 
-  const catalogo = getToolCatalog();
-  const ferramentas = agent.tools.map((id) => ({
-    id,
-    catalogo: catalogo.find((t) => t.id === id),
-  }));
-
   const podeEditar = role === "owner" || role === "admin";
 
   return (
-    <div className="max-w-4xl space-y-8 pb-12">
-      <Button
-        render={<Link href={`/app/${orgSlug}/agentes`} />}
-        nativeButton={false}
-        variant="ghost"
-        size="sm"
-        className="gap-1.5 text-muted-foreground"
-      >
-        <ArrowLeftIcon className="h-3.5 w-3.5" />
-        Voltar para Agentes
-      </Button>
-
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div className="space-y-1.5">
-          <span className="label-mono">/ agente {agent.slug}</span>
-          <h1 className="font-semibold text-3xl tracking-tight">{agent.name}</h1>
+    <div className="max-w-5xl space-y-6 pb-12">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="space-y-1">
+          <Button
+            render={<Link href={`/app/${orgSlug}/agentes`} />}
+            nativeButton={false}
+            variant="ghost"
+            size="sm"
+            className="-ml-2 gap-1.5 text-muted-foreground"
+          >
+            <ArrowLeftIcon className="h-3.5 w-3.5" />
+            Voltar para Agentes
+          </Button>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="font-semibold text-2xl tracking-tight">{agent.name}</h1>
+            <Badge
+              variant="outline"
+              className={
+                agent.status === "active"
+                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                  : "text-muted-foreground"
+              }
+            >
+              {statusLabel[agent.status]}
+            </Badge>
+          </div>
           {agent.description && (
             <p className="text-muted-foreground text-sm">{agent.description}</p>
           )}
         </div>
+
         <div className="flex items-center gap-2">
-          <Badge
-            variant="outline"
-            className={
-              agent.status === "archived"
-                ? "border-border/60 text-muted-foreground opacity-70"
-                : agent.status === "draft"
-                  ? "border-border text-muted-foreground"
-                  : "border-primary/40 bg-primary/10 text-primary"
-            }
-          >
-            {situacaoLabel[agent.status]}
-          </Badge>
           <Button
             render={<Link href={`/app/${orgSlug}/agentes/${agent.slug}/conversar`} />}
             nativeButton={false}
@@ -96,7 +86,7 @@ export default async function AgentEditorPage({ params }: Props) {
             className="gap-1.5"
           >
             <MessageSquareIcon className="h-3.5 w-3.5" />
-            Conversar no Painel
+            Conversar
           </Button>
           <Button
             render={<Link href={`/app/${orgSlug}/agentes/${agent.slug}/testar`} />}
@@ -111,108 +101,17 @@ export default async function AgentEditorPage({ params }: Props) {
         </div>
       </div>
 
-      {/* Editor e Personalizador Visual do Atendimento */}
-      <SecretaryCustomizer
+      <AgentPanelTabs
         orgSlug={orgSlug}
         orgName={org.name}
-        agentId={agent.id}
-        initialPrompt={agent.system_prompt}
-        initialConfig={(agent.config as any) ?? null}
-        initialServices={serviceItems ?? []}
+        agent={agent}
+        serviceItems={serviceItems ?? []}
+        toolCatalog={getToolCatalog()}
+        configuredProviders={comChave}
+        modelLabel={ficha ? ficha.label : agent.model}
+        providerLabel={provedor?.label ?? null}
         podeEditar={podeEditar}
       />
-
-      {/* Ficha Técnica, Ferramentas e Infraestrutura */}
-      <Card className="overflow-hidden border-border/80">
-        <CardHeader className="border-b border-border/60 bg-muted/20 py-3">
-          <div className="flex items-center gap-2">
-            <WrenchIcon className="h-3.5 w-3.5 text-muted-foreground" />
-            <CardTitle className="label-mono text-[11px] uppercase tracking-wider text-muted-foreground">
-              Infraestrutura & Ferramentas Conectadas
-            </CardTitle>
-          </div>
-        </CardHeader>
-        <CardContent className="space-y-6 p-6">
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="font-medium text-xs">Modelo de Linguagem (IA)</p>
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-medium text-xs text-primary">
-                  Atual: {ficha ? ficha.label : agent.model}
-                </span>
-                {provedor && <span className="label-mono text-[10px]">{provedor.label}</span>}
-              </div>
-            </div>
-            {ficha && (
-              <p className="font-mono text-[11px] text-muted-foreground">
-                {ficha.freeTier
-                  ? ficha.freeTierNote || "Faixa gratuita oficial do Google AI Studio"
-                  : `Entrada ${formatPricePerMTok(ficha.inputMicrosPerMillion)} · Saída ${formatPricePerMTok(ficha.outputMicrosPerMillion)}`}{" "}
-                · Janela de contexto {formatTokens(ficha.contextWindow)} tokens
-              </p>
-            )}
-            <ModelSelector
-              orgSlug={orgSlug}
-              agentId={agent.id}
-              currentModelId={agent.model}
-              configuredProviders={comChave}
-              podeEditar={podeEditar}
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <p className="font-medium text-xs">Ferramentas Nativas Habilitadas ({ferramentas.length})</p>
-            {ferramentas.length === 0 ? (
-              <p className="rounded-lg border border-border/60 border-dashed p-3 text-muted-foreground text-xs">
-                Nenhuma — este agente só conversa sem ferramentas adicionais.
-              </p>
-            ) : (
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {ferramentas.map(({ id, catalogo: c }) => (
-                  <div
-                    key={id}
-                    className={`rounded-lg border p-3 ${
-                      c ? "border-border/60 bg-muted/10" : "border-destructive/40 bg-destructive/5"
-                    }`}
-                  >
-                    {c ? (
-                      <>
-                        <p className="font-medium text-xs text-foreground">{c.label}</p>
-                        <p className="mt-0.5 text-muted-foreground text-[11px] leading-snug">
-                          {c.description}
-                        </p>
-                      </>
-                    ) : (
-                      <p className="text-destructive text-xs">
-                        <span className="font-mono text-xs">{id}</span> — ferramenta descontinuada.
-                      </p>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 border-t border-border/40 pt-4">
-            <div className="space-y-0.5">
-              <p className="text-[11px] text-muted-foreground">Criatividade (Temperatura)</p>
-              <p className="font-mono text-primary text-sm font-semibold">
-                {agent.temperature.toLocaleString("pt-BR", { minimumFractionDigits: 1 })}
-              </p>
-            </div>
-            <div className="space-y-0.5">
-              <p className="text-[11px] text-muted-foreground">Passos por execução</p>
-              <p className="font-mono text-primary text-sm font-semibold">{agent.max_steps}</p>
-            </div>
-            <div className="space-y-0.5">
-              <p className="text-[11px] text-muted-foreground">Teto de resposta</p>
-              <p className="font-mono text-primary text-sm font-semibold">
-                {formatTokens(agent.max_output_tokens)} tokens
-              </p>
-            </div>
-          </div>
-        </CardContent>
-      </Card>
     </div>
   );
 }

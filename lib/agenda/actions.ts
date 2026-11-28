@@ -7,9 +7,12 @@ import { requireOrgMember, requireOrgRole } from "@/lib/auth/guards";
 import { logError } from "@/lib/logger";
 import { createClient } from "@/lib/supabase/server";
 import {
+  atualizarStatusRegistroSchema,
   atualizarStatusReservaSchema,
   criarBloqueioDataSchema,
+  criarRegistroAgenteSchema,
   criarReservaManualSchema,
+  excluirRegistroAgenteSchema,
   removerBloqueioDataSchema,
   salvarHorariosSchema,
 } from "./schema";
@@ -79,7 +82,7 @@ export async function criarReservaManualAction(
       (a) => a.scheduled_time.slice(0, 5) === parsed.data.scheduledTime,
     );
     if (conflict) {
-      return { ok: false, error: "Já existe uma reserva ativa nesse dia e horário." };
+      return { ok: false, error: "Já existe um compromisso ativo nesse dia e horário." };
     }
 
     const protocol = `AG-${Date.now().toString(36).toUpperCase()}`;
@@ -88,6 +91,9 @@ export async function criarReservaManualAction(
     const { error } = await supabase.from("appointments").insert({
       organization_id: org.id,
       protocol,
+      agent_id: parsed.data.agentId || null,
+      category: parsed.data.category ?? "atendimento",
+      metadata: parsed.data.metadata ?? {},
       client_name: parsed.data.clientName,
       client_phone: phoneDigits,
       service_name: parsed.data.serviceName,
@@ -100,7 +106,7 @@ export async function criarReservaManualAction(
 
     if (error) {
       logError("agenda.criarReservaManual", error);
-      return { ok: false, error: "Não foi possível criar a reserva." };
+      return { ok: false, error: "Não foi possível salvar o compromisso." };
     }
 
     revalidatePath(`/app/${parsed.data.orgSlug}/agenda`);
@@ -108,7 +114,7 @@ export async function criarReservaManualAction(
     return { ok: true, data: { protocol } };
   } catch (err) {
     logError("agenda.criarReservaManualAction", err);
-    return { ok: false, error: "Erro ao criar reserva." };
+    return { ok: false, error: "Erro ao criar compromisso." };
   }
 }
 
@@ -135,7 +141,7 @@ export async function atualizarStatusReservaAction(
 
     if (error) {
       logError("agenda.atualizarStatusReserva", error);
-      return { ok: false, error: "Erro ao atualizar status da reserva." };
+      return { ok: false, error: "Erro ao atualizar status do compromisso." };
     }
 
     revalidatePath(`/app/${parsed.data.orgSlug}/agenda`);
@@ -143,7 +149,7 @@ export async function atualizarStatusReservaAction(
     return { ok: true };
   } catch (err) {
     logError("agenda.atualizarStatusReservaAction", err);
-    return { ok: false, error: "Erro ao atualizar reserva." };
+    return { ok: false, error: "Erro ao atualizar compromisso." };
   }
 }
 
@@ -219,5 +225,118 @@ export async function removerBloqueioDataAction(
   } catch (err) {
     logError("agenda.removerBloqueioDataAction", err);
     return { ok: false, error: "Erro ao remover bloqueio." };
+  }
+}
+
+export async function criarRegistroAgenteAction(
+  input: z.infer<typeof criarRegistroAgenteSchema>,
+): Promise<ActionResult<{ id: string }>> {
+  try {
+    const parsed = criarRegistroAgenteSchema.safeParse(input);
+    if (!parsed.success) {
+      return { ok: false, error: parsed.error.issues[0]?.message ?? "Dados do registro inválidos." };
+    }
+
+    const { org } = await requireOrgMember({ orgSlug: parsed.data.orgSlug });
+    const supabase = await createClient();
+    const rawPhone = parsed.data.contactPhone?.trim() || "";
+    const phoneDigits = rawPhone.replace(/\D/g, "") || rawPhone || null;
+
+    const { data, error } = await supabase
+      .from("agent_records")
+      .insert({
+        organization_id: org.id,
+        agent_id: parsed.data.agentId || null,
+        record_type: parsed.data.recordType,
+        title: parsed.data.title,
+        contact_name: parsed.data.contactName?.trim() || null,
+        contact_phone: phoneDigits,
+        summary: parsed.data.summary?.trim() || null,
+        data: parsed.data.data ?? {},
+        status: parsed.data.status ?? "aberto",
+        due_date: parsed.data.dueDate ? parsed.data.dueDate : null,
+        due_time: parsed.data.dueTime ? `${parsed.data.dueTime}:00` : null,
+      })
+      .select("id")
+      .single();
+
+    if (error || !data) {
+      logError("agenda.criarRegistroAgente", error);
+      return { ok: false, error: "Não foi possível salvar o registro." };
+    }
+
+    revalidatePath(`/app/${parsed.data.orgSlug}/agenda`);
+    revalidatePath(`/app/${parsed.data.orgSlug}/dashboard`);
+    return { ok: true, data: { id: data.id } };
+  } catch (err) {
+    logError("agenda.criarRegistroAgenteAction", err);
+    return { ok: false, error: "Erro ao criar registro." };
+  }
+}
+
+export async function atualizarStatusRegistroAction(
+  input: z.infer<typeof atualizarStatusRegistroSchema>,
+): Promise<ActionResult> {
+  try {
+    const parsed = atualizarStatusRegistroSchema.safeParse(input);
+    if (!parsed.success) {
+      return { ok: false, error: parsed.error.issues[0]?.message ?? "Dados inválidos." };
+    }
+
+    const { org } = await requireOrgMember({ orgSlug: parsed.data.orgSlug });
+    const supabase = await createClient();
+
+    const { error } = await supabase
+      .from("agent_records")
+      .update({
+        status: parsed.data.status,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", parsed.data.recordId)
+      .eq("organization_id", org.id);
+
+    if (error) {
+      logError("agenda.atualizarStatusRegistro", error);
+      return { ok: false, error: "Não foi possível atualizar o registro." };
+    }
+
+    revalidatePath(`/app/${parsed.data.orgSlug}/agenda`);
+    revalidatePath(`/app/${parsed.data.orgSlug}/dashboard`);
+    return { ok: true };
+  } catch (err) {
+    logError("agenda.atualizarStatusRegistroAction", err);
+    return { ok: false, error: "Erro ao atualizar status do registro." };
+  }
+}
+
+export async function excluirRegistroAgenteAction(
+  input: z.infer<typeof excluirRegistroAgenteSchema>,
+): Promise<ActionResult> {
+  try {
+    const parsed = excluirRegistroAgenteSchema.safeParse(input);
+    if (!parsed.success) {
+      return { ok: false, error: parsed.error.issues[0]?.message ?? "Dados inválidos." };
+    }
+
+    const { org } = await requireOrgMember({ orgSlug: parsed.data.orgSlug });
+    const supabase = await createClient();
+
+    const { error } = await supabase
+      .from("agent_records")
+      .delete()
+      .eq("id", parsed.data.recordId)
+      .eq("organization_id", org.id);
+
+    if (error) {
+      logError("agenda.excluirRegistroAgente", error);
+      return { ok: false, error: "Não foi possível excluir este registro." };
+    }
+
+    revalidatePath(`/app/${parsed.data.orgSlug}/agenda`);
+    revalidatePath(`/app/${parsed.data.orgSlug}/dashboard`);
+    return { ok: true };
+  } catch (err) {
+    logError("agenda.excluirRegistroAgenteAction", err);
+    return { ok: false, error: "Erro ao excluir registro." };
   }
 }

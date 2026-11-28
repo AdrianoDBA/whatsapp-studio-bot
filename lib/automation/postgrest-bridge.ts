@@ -99,6 +99,7 @@ export function isBridgeUnsupportedError(err: unknown): err is BridgeUnsupported
  * painel roda igual na automação.
  */
 export const TABELAS_DA_PONTE: readonly OrgScopedTable[] = [
+  "agent_records",
   "agent_run_steps",
   "agent_runs",
   "agents",
@@ -170,6 +171,24 @@ type ColunasDeclaradas = {
  * ➕ CRIOU COLUNA NOVA? O `npm run verify` quebra apontando o nome que falta.
  */
 export const COLUNAS_DA_PONTE = {
+  agent_records: [
+    "agent_id",
+    "appointment_id",
+    "contact_name",
+    "contact_phone",
+    "conversation_id",
+    "created_at",
+    "data",
+    "due_date",
+    "due_time",
+    "id",
+    "organization_id",
+    "record_type",
+    "status",
+    "summary",
+    "title",
+    "updated_at",
+  ],
   agent_run_steps: [
     "cost_micros",
     "created_at",
@@ -235,12 +254,15 @@ export const COLUNAS_DA_PONTE = {
     "updated_at",
   ],
   appointments: [
+    "agent_id",
+    "category",
     "client_name",
     "client_phone",
     "conversation_id",
     "created_at",
     "duration_minutes",
     "id",
+    "metadata",
     "notes",
     "organization_id",
     "protocol",
@@ -465,6 +487,7 @@ export const COLUNAS_DA_PONTE = {
     "window_started_at",
   ],
   whatsapp_conversations: [
+    "active_agent_id",
     "bot_paused",
     "contact_jid",
     "contact_name",
@@ -475,6 +498,7 @@ export const COLUNAS_DA_PONTE = {
     "handoff_requested_at",
     "handoff_status",
     "id",
+    "instance_id",
     "last_message_at",
     "last_message_preview",
     "lead_notes",
@@ -484,6 +508,7 @@ export const COLUNAS_DA_PONTE = {
     "updated_at",
   ],
   whatsapp_instances: [
+    "agent_id",
     "auto_followup_enabled",
     "auto_reminders_enabled",
     "bot_enabled",
@@ -502,6 +527,7 @@ export const COLUNAS_DA_PONTE = {
     "phone_number",
     "provider",
     "qr_code",
+    "session_key",
     "status",
     "updated_at",
   ],

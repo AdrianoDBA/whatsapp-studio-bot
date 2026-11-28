@@ -9,6 +9,7 @@ import { alternarBotAction } from "@/lib/whatsapp/actions";
 
 type Props = {
   orgSlug: string;
+  instanceId?: string;
   initialEnabled?: boolean;
   variant?: "badge" | "button" | "card" | "compact";
   className?: string;
@@ -16,6 +17,7 @@ type Props = {
 
 export function BotToggle({
   orgSlug,
+  instanceId,
   initialEnabled = true,
   variant = "button",
   className = "",
@@ -29,7 +31,7 @@ export function BotToggle({
       // Otimista
       setEnabled(nextState);
 
-      const res = await alternarBotAction({ orgSlug, enabled: nextState });
+      const res = await alternarBotAction({ orgSlug, enabled: nextState, instanceId });
       if (!res.ok) {
         setEnabled(!nextState); // reverte em caso de erro
         toast.error(res.error || "Erro ao alterar estado do bot.");

@@ -12,6 +12,7 @@ import {
   atualizarLeadCrmSchema,
   enviarMensagemManualSchema,
   resolverTransbordoSchema,
+  trocarAgenteConversaSchema,
 } from "./conversations-schema";
 import { enviarMensagemWhatsApp } from "./send";
 
@@ -101,7 +102,7 @@ export async function enviarMensagemManualAction(
 
     const { data: conv, error: convErr } = await supabase
       .from("whatsapp_conversations")
-      .select("id, contact_jid, contact_phone")
+      .select("id, contact_jid, contact_phone, instance_id")
       .eq("id", parsed.data.conversationId)
       .eq("organization_id", org.id)
       .maybeSingle();
@@ -114,6 +115,7 @@ export async function enviarMensagemManualAction(
       organizationId: org.id,
       to: conv.contact_jid || conv.contact_phone,
       text: parsed.data.mensagem,
+      instanceId: conv.instance_id ?? undefined,
     });
 
     if (!sent.ok) {
@@ -184,5 +186,39 @@ export async function atualizarLeadCrmAction(
   } catch (err) {
     logError("whatsapp.atualizarLeadCrmAction", err);
     return { ok: false, error: "Erro ao salvar dados do lead." };
+  }
+}
+
+export async function trocarAgenteConversaAction(
+  input: z.infer<typeof trocarAgenteConversaSchema>,
+): Promise<ActionResult> {
+  try {
+    const parsed = trocarAgenteConversaSchema.safeParse(input);
+    if (!parsed.success) {
+      return { ok: false, error: parsed.error.issues[0]?.message ?? "Dados inválidos." };
+    }
+
+    const { org } = await requireOrgMember({ orgSlug: parsed.data.orgSlug });
+    const supabase = await createClient();
+
+    const { error } = await supabase
+      .from("whatsapp_conversations")
+      .update({
+        active_agent_id: parsed.data.agentId,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", parsed.data.conversationId)
+      .eq("organization_id", org.id);
+
+    if (error) {
+      logError("whatsapp.trocarAgenteConversa", error);
+      return { ok: false, error: "Não foi possível trocar o agente desta conversa." };
+    }
+
+    revalidatePath(`/app/${parsed.data.orgSlug}/conversas`);
+    return { ok: true };
+  } catch (err) {
+    logError("whatsapp.trocarAgenteConversaAction", err);
+    return { ok: false, error: "Erro ao trocar o agente da conversa." };
   }
 }

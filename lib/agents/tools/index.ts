@@ -19,9 +19,12 @@ import type { OrgRole } from "../types";
 import { buscarNaBase } from "./buscar-na-base";
 import { calcularOrcamento } from "./calcular-orcamento";
 import { consultarDisponibilidade } from "./consultar-disponibilidade";
+import { consultarRegistros } from "./consultar-registros";
 import { mandarEmail } from "./mandar-email";
 import { reservarHorario } from "./reservar-horario";
+import { salvarRegistro } from "./salvar-registro";
 import { solicitarHumano } from "./solicitar-humano";
+import { transferirAgente } from "./transferir-agente";
 
 /**
  * Todas as ferramentas que existem neste app.
@@ -31,6 +34,9 @@ export const TOOL_REGISTRY: readonly RegisteredTool[] = [
   consultarDisponibilidade,
   reservarHorario,
   calcularOrcamento,
+  salvarRegistro,
+  consultarRegistros,
+  transferirAgente,
   solicitarHumano,
   mandarEmail,
 ];

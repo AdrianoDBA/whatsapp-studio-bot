@@ -45,6 +45,7 @@ describe("as listas fechadas", () => {
     // acrescentar aqui, a automação passa a falhar só naquela tabela — e o
     // sintoma seria "funciona no painel, falha às 8h".
     expect([...TABELAS_DA_PONTE].sort()).toEqual([
+      "agent_records",
       "agent_run_steps",
       "agent_runs",
       "agents",

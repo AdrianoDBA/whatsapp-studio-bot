@@ -109,7 +109,9 @@ export function buildSecretaryPrompt(
     `2. Serviços e preços: Quando o cliente perguntar o que você faz, quais serviços oferece ou quanto custa, consulte \`calcular-orcamento\` (passando 'todos' se ele não citou um serviço específico) E \`catalogo_servicos_ativos\` do contexto, além de \`buscar-na-base\` se precisar de detalhes técnicos. Liste todos os serviços com valores exatos.`,
     `3. Agendamento: Quando o cliente desejar marcar um horário ou verificar datas disponíveis, chame \`consultar-disponibilidade\` e apresente horários realmente livres. Assim que o cliente confirmar data e horário (e você souber o nome dele, usando \`contato_nome\` / \`contato_telefone\` do contexto do WhatsApp sem pedir o número de novo), chame \`reservar-horario\` imediatamente e informe o número de protocolo.`,
     `4. Orçamentos personalizados: Utilize a ferramenta \`calcular-orcamento\` para somar serviços e adicionais com fidelidade.`,
-    `5. Transbordo para Atendente Humano: ${humanHandoff}. Quando essa condição acontecer, avise cordialmente ao cliente que um membro da equipe entrará em contato em instantes e utilize a ferramenta \`solicitar-humano\` com o motivo da transferência.`,
+    `5. Registros e Fichas: Sempre que coletar dados relevantes do cliente (orçamento pedido, problema técnico, ficha cadastral, pedido, cobrança ou lembrete importante), salve na central usando \`salvar-registro\`. Para relembrar histórico anterior, use \`consultar-registros\`.`,
+    `6. Equipe de Agentes: Se houver \`equipe_agentes_disponiveis\` no contexto e o assunto exigir outro especialista da empresa, transfira com \`transferir-agente\` passando o \`agente_slug\` adequado.`,
+    `7. Transbordo para Atendente Humano: ${humanHandoff}. Quando essa condição acontecer, avise cordialmente ao cliente que um membro da equipe entrará em contato em instantes e utilize a ferramenta \`solicitar-humano\` com o motivo da transferência.`,
   );
 
   if (additionalNotes) {

@@ -29,6 +29,7 @@ import {
   atualizarLeadCrmAction,
   enviarMensagemManualAction,
   resolverTransbordoAction,
+  trocarAgenteConversaAction,
 } from "@/lib/whatsapp/conversations-actions";
 import { LEAD_STAGES, type LeadStage } from "@/lib/whatsapp/conversations-schema";
 import type { Tables } from "@/types/supabase";
@@ -78,16 +79,25 @@ function escapeCsvCell(value: string | null | undefined): string {
   return `"${s}"`;
 }
 
+type AgentOption = {
+  id: string;
+  name: string;
+  slug: string;
+  status: string;
+};
+
 type Props = {
   orgSlug: string;
   initialConversations: Conversation[];
   initialMessages: Message[];
+  agents: AgentOption[];
 };
 
 export function ConversasClient({
   orgSlug,
   initialConversations,
   initialMessages,
+  agents,
 }: Props) {
   const router = useRouter();
   const [conversations, setConversations] = useState(initialConversations);
@@ -268,6 +278,26 @@ export function ConversasClient({
         ),
       );
       toast.success("Funil e anotações do lead atualizados!");
+    });
+  }
+
+  function handleSwitchAgent(conv: Conversation, agentId: string) {
+    const nextAgentId = agentId || null;
+    startTransition(async () => {
+      const res = await trocarAgenteConversaAction({
+        orgSlug,
+        conversationId: conv.id,
+        agentId: nextAgentId,
+      });
+      if (!res.ok) {
+        toast.error(res.error || "Não foi possível trocar o agente.");
+        return;
+      }
+      setConversations((prev) =>
+        prev.map((c) => (c.id === conv.id ? { ...c, active_agent_id: nextAgentId } : c)),
+      );
+      const agentName = agents.find((a) => a.id === nextAgentId)?.name ?? "Padrão";
+      toast.success(`Conversa atribuída ao agente "${agentName}".`);
     });
   }
 
@@ -483,6 +513,11 @@ export function ConversasClient({
                         <p className="font-mono text-[11px] text-muted-foreground">
                           +{conv.contact_phone}
                         </p>
+                        {conv.active_agent_id && (
+                          <p className="mt-0.5 text-[10px] text-primary/90 truncate">
+                            Agente: {agents.find((a) => a.id === conv.active_agent_id)?.name ?? "IA"}
+                          </p>
+                        )}
                       </div>
                       <div className="flex flex-col items-end gap-1 shrink-0">
                         <Badge
@@ -567,8 +602,24 @@ export function ConversasClient({
                     </div>
                   </div>
 
-                  {/* Mini-CRM inline: estágio do lead + notas rápidas */}
+                  {/* Mini-CRM inline: estágio do lead + agente ativo + notas rápidas */}
                   <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-border/40">
+                    <span className="text-[11px] font-medium text-muted-foreground">Agente:</span>
+                    <select
+                      value={activeConversation.active_agent_id || ""}
+                      disabled={isPending}
+                      onChange={(e) => handleSwitchAgent(activeConversation, e.target.value)}
+                      className="h-7 rounded-md border border-input bg-background px-2 text-xs"
+                    >
+                      <option value="">Padrão do número</option>
+                      {agents
+                        .filter((a) => a.status === "active")
+                        .map((ag) => (
+                          <option key={ag.id} value={ag.id}>
+                            {ag.name}
+                          </option>
+                        ))}
+                    </select>
                     <span className="text-[11px] font-medium text-muted-foreground">Funil:</span>
                     <select
                       value={activeConversation.lead_stage || "novo"}

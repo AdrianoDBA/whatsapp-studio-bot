@@ -15,23 +15,59 @@ const cloudApiSchema = z.object({
   wabaId: z.string().min(5, "WABA ID inválido"),
   accessToken: z.string().min(10, "Token de acesso inválido"),
   phoneNumber: z.string().optional(),
+  sessionKey: z.string().optional(),
 });
+
+async function resolveSessionKeyForOrg(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  orgId: string,
+  instanceId?: string,
+  explicitSessionKey?: string,
+): Promise<string> {
+  if (explicitSessionKey?.trim()) return explicitSessionKey.trim();
+  if (instanceId) {
+    const { data } = await supabase
+      .from("whatsapp_instances")
+      .select("session_key")
+      .eq("id", instanceId)
+      .eq("organization_id", orgId)
+      .maybeSingle();
+    if (data?.session_key) return data.session_key;
+  }
+  const { data: first } = await supabase
+    .from("whatsapp_instances")
+    .select("session_key")
+    .eq("organization_id", orgId)
+    .order("created_at", { ascending: true })
+    .limit(1)
+    .maybeSingle();
+  return first?.session_key || orgId;
+}
 
 export async function solicitarQrCodeAction({
   orgSlug,
+  instanceId,
+  sessionKey: explicitSessionKey,
 }: {
   orgSlug: string;
-}): Promise<ActionResult<{ qrCode: string; status: string }>> {
+  instanceId?: string;
+  sessionKey?: string;
+}): Promise<ActionResult<{ qrCode: string; status: string; sessionKey: string }>> {
   try {
     const { org } = await requireOrgRole({ orgSlug, roles: ["owner", "admin"] });
     const supabase = await createClient();
+    const sessionKey = await resolveSessionKeyForOrg(
+      supabase,
+      org.id,
+      instanceId,
+      explicitSessionKey,
+    );
 
-    // 1. Tenta obter o QR code do gateway Baileys para este workspace
     let qrCode: string | null = null;
     let status = "qr_ready";
 
     try {
-      const res = await fetch(`${GATEWAY_URL}/session/${org.id}/qr`, {
+      const res = await fetch(`${GATEWAY_URL}/session/${encodeURIComponent(sessionKey)}/qr`, {
         method: "GET",
         headers: { "Content-Type": "application/json" },
         cache: "no-store",
@@ -45,20 +81,19 @@ export async function solicitarQrCodeAction({
         }
       }
     } catch (netErr) {
-      // Se gateway local estiver iniciando, gera um marcador
       logError("whatsapp.gatewayFetch", netErr);
     }
 
-    // 2. Registra ou atualiza no banco de dados com RLS
     const { error: upsertErr } = await supabase.from("whatsapp_instances").upsert(
       {
         organization_id: org.id,
+        session_key: sessionKey,
         provider: "baileys",
-        status: (status as "qr_ready" | "connected" | "connecting" | "disconnected"),
+        status: status as "qr_ready" | "connected" | "connecting" | "disconnected",
         qr_code: qrCode,
         updated_at: new Date().toISOString(),
       },
-      { onConflict: "organization_id" },
+      { onConflict: "organization_id,session_key" },
     );
 
     if (upsertErr) {
@@ -72,6 +107,7 @@ export async function solicitarQrCodeAction({
       data: {
         qrCode: qrCode || "",
         status,
+        sessionKey,
       },
     };
   } catch (e: any) {
@@ -82,19 +118,30 @@ export async function solicitarQrCodeAction({
 
 export async function consultarStatusWhatsAppAction({
   orgSlug,
+  instanceId,
+  sessionKey: explicitSessionKey,
 }: {
   orgSlug: string;
+  instanceId?: string;
+  sessionKey?: string;
 }): Promise<
   ActionResult<{
     status: string;
     isConnected: boolean;
     phoneNumber?: string | null;
     qrCode?: string | null;
+    sessionKey: string;
   }>
 > {
   try {
     const { org } = await requireOrgRole({ orgSlug, roles: ["owner", "admin"] });
     const supabase = await createClient();
+    const sessionKey = await resolveSessionKeyForOrg(
+      supabase,
+      org.id,
+      instanceId,
+      explicitSessionKey,
+    );
 
     let isConnected = false;
     let phoneNumber: string | null = null;
@@ -102,7 +149,7 @@ export async function consultarStatusWhatsAppAction({
     let currentStatus = "disconnected";
 
     try {
-      const res = await fetch(`${GATEWAY_URL}/session/${org.id}/status`, {
+      const res = await fetch(`${GATEWAY_URL}/session/${encodeURIComponent(sessionKey)}/status`, {
         method: "GET",
         headers: { "Content-Type": "application/json" },
         cache: "no-store",
@@ -111,7 +158,7 @@ export async function consultarStatusWhatsAppAction({
       if (res.ok) {
         const body = await res.json();
         isConnected = Boolean(body.connected || body.status === "connected");
-        currentStatus = isConnected ? "connected" : (body.status || "disconnected");
+        currentStatus = isConnected ? "connected" : body.status || "disconnected";
         phoneNumber = body.connectedNumber || null;
         qrCode = body.qr || null;
       }
@@ -120,20 +167,19 @@ export async function consultarStatusWhatsAppAction({
     }
 
     if (isConnected) {
-      await supabase
-        .from("whatsapp_instances")
-        .upsert(
-          {
-            organization_id: org.id,
-            provider: "baileys",
-            status: "connected",
-            phone_number: phoneNumber,
-            qr_code: null,
-            connected_at: new Date().toISOString(),
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: "organization_id" },
-        );
+      await supabase.from("whatsapp_instances").upsert(
+        {
+          organization_id: org.id,
+          session_key: sessionKey,
+          provider: "baileys",
+          status: "connected",
+          phone_number: phoneNumber,
+          qr_code: null,
+          connected_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "organization_id,session_key" },
+      );
       revalidatePath(`/app/${orgSlug}/whatsapp`);
     }
 
@@ -144,6 +190,7 @@ export async function consultarStatusWhatsAppAction({
         isConnected,
         phoneNumber,
         qrCode,
+        sessionKey,
       },
     };
   } catch (e: any) {
@@ -154,15 +201,25 @@ export async function consultarStatusWhatsAppAction({
 
 export async function desconectarWhatsAppAction({
   orgSlug,
+  instanceId,
+  sessionKey: explicitSessionKey,
 }: {
   orgSlug: string;
+  instanceId?: string;
+  sessionKey?: string;
 }): Promise<ActionResult> {
   try {
     const { org } = await requireOrgRole({ orgSlug, roles: ["owner", "admin"] });
     const supabase = await createClient();
+    const sessionKey = await resolveSessionKeyForOrg(
+      supabase,
+      org.id,
+      instanceId,
+      explicitSessionKey,
+    );
 
     try {
-      await fetch(`${GATEWAY_URL}/session/${org.id}/disconnect`, {
+      await fetch(`${GATEWAY_URL}/session/${encodeURIComponent(sessionKey)}/disconnect`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
       });
@@ -170,7 +227,7 @@ export async function desconectarWhatsAppAction({
       logError("whatsapp.gatewayDisconnect", e);
     }
 
-    await supabase
+    const q = supabase
       .from("whatsapp_instances")
       .update({
         status: "disconnected",
@@ -180,6 +237,12 @@ export async function desconectarWhatsAppAction({
         updated_at: new Date().toISOString(),
       })
       .eq("organization_id", org.id);
+
+    if (instanceId) {
+      await q.eq("id", instanceId);
+    } else {
+      await q.eq("session_key", sessionKey);
+    }
 
     revalidatePath(`/app/${orgSlug}/whatsapp`);
     return { ok: true };
@@ -204,9 +267,17 @@ export async function salvarCloudApiAction({
     }
 
     const supabase = await createClient();
+    const sessionKey = await resolveSessionKeyForOrg(
+      supabase,
+      org.id,
+      undefined,
+      parsed.data.sessionKey,
+    );
+
     const { error } = await supabase.from("whatsapp_instances").upsert(
       {
         organization_id: org.id,
+        session_key: sessionKey,
         provider: "cloud_api",
         status: "connected",
         cloud_phone_number_id: parsed.data.phoneNumberId,
@@ -216,7 +287,7 @@ export async function salvarCloudApiAction({
         connected_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
       },
-      { onConflict: "organization_id" },
+      { onConflict: "organization_id,session_key" },
     );
 
     if (error) {
@@ -238,33 +309,39 @@ export async function salvarCloudApiAction({
 export async function alternarBotAction({
   orgSlug,
   enabled,
+  instanceId,
 }: {
   orgSlug: string;
   enabled: boolean;
+  instanceId?: string;
 }): Promise<ActionResult<{ enabled: boolean }>> {
   try {
     const { org } = await requireOrgRole({ orgSlug, roles: ["owner", "admin"] });
     const supabase = await createClient();
 
-    // 1. Atualiza na tabela whatsapp_instances
-    const { error: instErr } = await supabase
+    const updateQuery = supabase
       .from("whatsapp_instances")
       .update({ bot_enabled: enabled, updated_at: new Date().toISOString() })
       .eq("organization_id", org.id);
+
+    const { error: instErr } = instanceId
+      ? await updateQuery.eq("id", instanceId)
+      : await updateQuery;
 
     if (instErr) {
       logError("whatsapp.alternarBot.instance", instErr);
     }
 
-    // 2. Atualiza no config do agente de atendimento
-    const pool = systemPool();
-    await pool.query(
-      `UPDATE public.agents
-       SET config = jsonb_set(coalesce(config, '{}'::jsonb), '{botActive}', $1::jsonb),
-           updated_at = now()
-       WHERE organization_id = $2 AND slug = 'atendimento'`,
-      [JSON.stringify(enabled), org.id],
-    );
+    if (!instanceId) {
+      const pool = systemPool();
+      await pool.query(
+        `UPDATE public.agents
+         SET config = jsonb_set(coalesce(config, '{}'::jsonb), '{botActive}', $1::jsonb),
+             updated_at = now()
+         WHERE organization_id = $2 AND slug = 'atendimento'`,
+        [JSON.stringify(enabled), org.id],
+      );
+    }
 
     revalidatePath(`/app/${orgSlug}/whatsapp`);
     revalidatePath(`/app/${orgSlug}/agentes/atendimento`);
@@ -274,6 +351,143 @@ export async function alternarBotAction({
   } catch (e: any) {
     logError("whatsapp.alternarBotAction", e);
     return { ok: false, error: e.message || "Erro ao alterar status do bot." };
+  }
+}
+
+export async function criarInstanciaWhatsAppAction({
+  orgSlug,
+  instanceName,
+  agentId,
+}: {
+  orgSlug: string;
+  instanceName: string;
+  agentId: string | null;
+}): Promise<ActionResult<{ id: string; sessionKey: string }>> {
+  try {
+    const cleanName = instanceName.trim();
+    if (cleanName.length < 2) {
+      return { ok: false, error: "Informe um nome para este número (ex: Comercial)." };
+    }
+
+    const { org } = await requireOrgRole({ orgSlug, roles: ["owner", "admin"] });
+    const supabase = await createClient();
+    const sessionKey = crypto.randomUUID();
+
+    const { data, error } = await supabase
+      .from("whatsapp_instances")
+      .insert({
+        organization_id: org.id,
+        session_key: sessionKey,
+        instance_name: cleanName,
+        agent_id: agentId || null,
+        provider: "baileys",
+        status: "disconnected",
+        bot_enabled: true,
+      })
+      .select("id, session_key")
+      .single();
+
+    if (error || !data) {
+      logError("whatsapp.criarInstancia", error);
+      return { ok: false, error: "Não foi possível adicionar este número ao workspace." };
+    }
+
+    revalidatePath(`/app/${orgSlug}/whatsapp`);
+    revalidatePath(`/app/${orgSlug}/dashboard`);
+    return { ok: true, data: { id: data.id, sessionKey: data.session_key } };
+  } catch (err) {
+    logError("whatsapp.criarInstanciaWhatsAppAction", err);
+    return { ok: false, error: "Erro ao adicionar novo número de WhatsApp." };
+  }
+}
+
+export async function vincularAgenteInstanciaAction({
+  orgSlug,
+  instanceId,
+  agentId,
+}: {
+  orgSlug: string;
+  instanceId: string;
+  agentId: string | null;
+}): Promise<ActionResult> {
+  try {
+    const { org } = await requireOrgRole({ orgSlug, roles: ["owner", "admin"] });
+    const supabase = await createClient();
+
+    const { error } = await supabase
+      .from("whatsapp_instances")
+      .update({
+        agent_id: agentId || null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", instanceId)
+      .eq("organization_id", org.id);
+
+    if (error) {
+      logError("whatsapp.vincularAgenteInstancia", error);
+      return { ok: false, error: "Não foi possível vincular o agente a este número." };
+    }
+
+    revalidatePath(`/app/${orgSlug}/whatsapp`);
+    revalidatePath(`/app/${orgSlug}/agentes`);
+    return { ok: true };
+  } catch (err) {
+    logError("whatsapp.vincularAgenteInstanciaAction", err);
+    return { ok: false, error: "Erro ao vincular agente." };
+  }
+}
+
+export async function removerInstanciaWhatsAppAction({
+  orgSlug,
+  instanceId,
+}: {
+  orgSlug: string;
+  instanceId: string;
+}): Promise<ActionResult> {
+  try {
+    const { org } = await requireOrgRole({ orgSlug, roles: ["owner", "admin"] });
+    const supabase = await createClient();
+
+    const { data: all } = await supabase
+      .from("whatsapp_instances")
+      .select("id, session_key")
+      .eq("organization_id", org.id);
+
+    if ((all ?? []).length <= 1) {
+      return { ok: false, error: "Mantenha pelo menos 1 número configurado no workspace." };
+    }
+
+    const target = (all ?? []).find((r) => r.id === instanceId);
+    if (!target) {
+      return { ok: false, error: "Número não encontrado." };
+    }
+
+    try {
+      await fetch(`${GATEWAY_URL}/session/${encodeURIComponent(target.session_key)}/disconnect`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+      });
+    } catch {
+      // Best effort gateway cleanup
+    }
+
+    const { error } = await supabase
+      .from("whatsapp_instances")
+      .delete()
+      .eq("id", instanceId)
+      .eq("organization_id", org.id);
+
+    if (error) {
+      logError("whatsapp.removerInstancia", error);
+      return { ok: false, error: "Erro ao remover número do workspace." };
+    }
+
+    revalidatePath(`/app/${orgSlug}/whatsapp`);
+    revalidatePath(`/app/${orgSlug}/dashboard`);
+    return { ok: true };
+  } catch (err) {
+    logError("whatsapp.removerInstanciaWhatsAppAction", err);
+    return { ok: false, error: "Erro ao remover número." };
   }
 }
 
@@ -306,10 +520,12 @@ export async function salvarNotificacoesDonoAction(
     const supabase = await createClient();
 
     const cleanedPhone = parsed.data.ownerNotifyPhone.replace(/\D/g, "") || null;
+    const sessionKey = await resolveSessionKeyForOrg(supabase, org.id);
 
     const { error } = await supabase.from("whatsapp_instances").upsert(
       {
         organization_id: org.id,
+        session_key: sessionKey,
         owner_notify_phone: cleanedPhone,
         notify_handoff: parsed.data.notifyHandoff,
         notify_daily_summary: parsed.data.notifyDailySummary,
@@ -321,7 +537,7 @@ export async function salvarNotificacoesDonoAction(
           : {}),
         updated_at: new Date().toISOString(),
       },
-      { onConflict: "organization_id" },
+      { onConflict: "organization_id,session_key" },
     );
 
     if (error) {

@@ -1,19 +1,19 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
-import Link from "next/link";
-import { toast } from "sonner";
 import {
-  QrCodeIcon,
-  SmartphoneIcon,
-  PlugIcon,
-  CheckCircle2Icon,
   AlertCircleIcon,
+  BotIcon,
+  CheckCircle2Icon,
+  PlugIcon,
+  PlusIcon,
+  QrCodeIcon,
   RefreshCwIcon,
+  SmartphoneIcon,
   Trash2Icon,
-  SparklesIcon,
-  ArrowRightIcon,
 } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useState } from "react";
+import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -23,157 +23,243 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { BotToggle } from "@/components/whatsapp/bot-toggle";
 import {
   consultarStatusWhatsAppAction,
+  criarInstanciaWhatsAppAction,
   desconectarWhatsAppAction,
+  removerInstanciaWhatsAppAction,
   salvarCloudApiAction,
   salvarNotificacoesDonoAction,
   solicitarQrCodeAction,
+  vincularAgenteInstanciaAction,
 } from "@/lib/whatsapp/actions";
 import type { WhatsAppInstance } from "@/lib/whatsapp/types";
 
-type Props = {
-  orgSlug: string;
-  initialInstance: WhatsAppInstance | null;
+type AgentOption = {
+  id: string;
+  name: string;
+  slug: string;
 };
 
-export function WhatsAppClient({ orgSlug, initialInstance }: Props) {
-  const [instance, setInstance] = useState<WhatsAppInstance | null>(initialInstance);
-  const [isLoading, setIsLoading] = useState(false);
-  const [qrBase64, setQrBase64] = useState<string | null>(initialInstance?.qr_code || null);
+type Props = {
+  orgSlug: string;
+  initialInstances: WhatsAppInstance[];
+  agents: AgentOption[];
+  canManage: boolean;
+};
 
-  // Formulário Cloud API
-  const [phoneNumberId, setPhoneNumberId] = useState(initialInstance?.cloud_phone_number_id || "");
-  const [wabaId, setWabaId] = useState(initialInstance?.cloud_waba_id || "");
-  const [accessToken, setAccessToken] = useState(initialInstance?.cloud_access_token || "");
-  const [phoneNumber, setPhoneNumber] = useState(initialInstance?.phone_number || "");
-
-  // Notificações no WhatsApp do dono + rotinas automáticas
-  const [ownerNotifyPhone, setOwnerNotifyPhone] = useState(
-    initialInstance?.owner_notify_phone || "",
+export function WhatsAppClient({ orgSlug, initialInstances, agents, canManage }: Props) {
+  const router = useRouter();
+  const [instances, setInstances] = useState<WhatsAppInstance[]>(initialInstances);
+  const [selectedQrInstanceId, setSelectedQrInstanceId] = useState<string | null>(
+    initialInstances.find((i) => i.status !== "connected")?.id ?? initialInstances[0]?.id ?? null,
   );
-  const [notifyHandoff, setNotifyHandoff] = useState(initialInstance?.notify_handoff ?? true);
+  const [qrMap, setQrMap] = useState<Record<string, string>>(() => {
+    const initial: Record<string, string> = {};
+    for (const inst of initialInstances) {
+      if (inst.qr_code) initial[inst.id] = inst.qr_code;
+    }
+    return initial;
+  });
+  const [isLoading, setIsLoading] = useState(false);
+
+  // Add new number form
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [newInstanceName, setNewInstanceName] = useState("");
+  const [newInstanceAgentId, setNewInstanceAgentId] = useState<string>(agents[0]?.id ?? "");
+
+  // Cloud API (advanced tab)
+  const primary = instances[0] ?? null;
+  const [phoneNumberId, setPhoneNumberId] = useState(primary?.cloud_phone_number_id || "");
+  const [wabaId, setWabaId] = useState(primary?.cloud_waba_id || "");
+  const [accessToken, setAccessToken] = useState(primary?.cloud_access_token || "");
+  const [phoneNumber, setPhoneNumber] = useState(primary?.phone_number || "");
+
+  // Owner notifications & background routines
+  const [ownerNotifyPhone, setOwnerNotifyPhone] = useState(primary?.owner_notify_phone || "");
+  const [notifyHandoff, setNotifyHandoff] = useState(primary?.notify_handoff ?? true);
   const [notifyDailySummary, setNotifyDailySummary] = useState(
-    initialInstance?.notify_daily_summary ?? true,
+    primary?.notify_daily_summary ?? true,
   );
   const [autoRemindersEnabled, setAutoRemindersEnabled] = useState(
-    initialInstance?.auto_reminders_enabled ?? true,
+    primary?.auto_reminders_enabled ?? true,
   );
   const [autoFollowupEnabled, setAutoFollowupEnabled] = useState(
-    initialInstance?.auto_followup_enabled ?? false,
+    primary?.auto_followup_enabled ?? false,
   );
 
-  const isConnected = instance?.status === "connected";
+  const selectedQrInstance =
+    instances.find((i) => i.id === selectedQrInstanceId) ?? instances[0] ?? null;
+  const activeQr = selectedQrInstance ? qrMap[selectedQrInstance.id] || null : null;
 
   const verificarStatus = useCallback(
-    async (silencioso = false) => {
+    async (instance: WhatsAppInstance | null, silencioso = true) => {
+      if (!instance) return false;
       try {
-        const res = await consultarStatusWhatsAppAction({ orgSlug });
+        const res = await consultarStatusWhatsAppAction({
+          orgSlug,
+          instanceId: instance.id,
+          sessionKey: instance.session_key,
+        });
         if (res.ok && res.data) {
           if (res.data.isConnected) {
-            setInstance((prev) => ({
-              ...(prev || {
-                id: "",
-                organization_id: "",
-                instance_name: "Principal",
-                provider: "baileys",
-                status: "connected",
-                bot_enabled: true,
-                qr_code: null,
-                phone_number: res.data?.phoneNumber || null,
-                cloud_phone_number_id: null,
-                cloud_waba_id: null,
-                cloud_access_token: null,
-                connected_at: new Date().toISOString(),
-                last_seen_at: null,
-                created_at: new Date().toISOString(),
-                updated_at: new Date().toISOString(),
-              }),
-              status: "connected",
-              phone_number: res.data?.phoneNumber || prev?.phone_number || null,
-              qr_code: null,
-            }));
-            setQrBase64(null);
+            setInstances((prev) =>
+              prev.map((item) =>
+                item.id === instance.id
+                  ? {
+                      ...item,
+                      status: "connected",
+                      phone_number: res.data?.phoneNumber || item.phone_number,
+                      qr_code: null,
+                    }
+                  : item,
+              ),
+            );
+            setQrMap((prev) => {
+              const next = { ...prev };
+              delete next[instance.id];
+              return next;
+            });
             if (!silencioso) {
-              toast.success("WhatsApp conectado com sucesso!");
+              toast.success(`${instance.instance_name || "WhatsApp"} conectado com sucesso!`);
             }
             return true;
-          } else if (res.data.qrCode && res.data.qrCode !== qrBase64) {
-            setQrBase64(res.data.qrCode);
+          }
+          if (res.data.qrCode) {
+            setQrMap((prev) => ({ ...prev, [instance.id]: res.data?.qrCode || "" }));
           }
         }
       } catch {
-        // Silencia falha temporária de rede no polling
+        // Ignore transient polling error
       }
       return false;
     },
-    [orgSlug, qrBase64],
+    [orgSlug],
   );
 
-  // Polling automático a cada 2.5s para detectar quando o celular ler o QR Code
+  // Auto-poll while an instance is waiting for QR scan
   useEffect(() => {
-    if (isConnected) return;
+    if (!selectedQrInstance || selectedQrInstance.status === "connected") return;
+    if (!qrMap[selectedQrInstance.id]) return;
 
-    let cancelado = false;
-    let timer: NodeJS.Timeout | null = null;
-
-    async function tick() {
-      if (cancelado) return;
-      const conectado = await verificarStatus(false);
-      if (!conectado && !cancelado) {
-        timer = setTimeout(tick, 2500);
-      }
-    }
-
-    timer = setTimeout(tick, 1500);
+    let cancelled = false;
+    const timer = setInterval(async () => {
+      if (cancelled) return;
+      await verificarStatus(selectedQrInstance, false);
+    }, 2800);
 
     return () => {
-      cancelado = true;
-      if (timer) clearTimeout(timer);
+      cancelled = true;
+      clearInterval(timer);
     };
-  }, [isConnected, verificarStatus]);
+  }, [selectedQrInstance, qrMap, verificarStatus]);
 
-  async function handleGerarQr() {
+  async function handleGerarQr(inst?: WhatsAppInstance) {
     setIsLoading(true);
     try {
-      const res = await solicitarQrCodeAction({ orgSlug });
+      const res = await solicitarQrCodeAction({
+        orgSlug,
+        instanceId: inst?.id,
+        sessionKey: inst?.session_key,
+      });
       if (!res.ok) {
         toast.error(res.error || "Erro ao gerar QR Code.");
       } else if (res.data) {
-        setQrBase64(res.data.qrCode);
-        toast.success("QR Code gerado! Aponte o celular para conectar.");
+        if (inst) {
+          setSelectedQrInstanceId(inst.id);
+          if (res.data.qrCode) {
+            setQrMap((prev) => ({ ...prev, [inst.id]: res.data?.qrCode || "" }));
+          }
+        }
+        toast.success("QR Code pronto! Escaneie com o WhatsApp do aparelho.");
+        router.refresh();
       }
     } catch {
-      toast.error("Erro inesperado de conexão com o servidor.");
+      toast.error("Erro inesperado de conexão com o gateway.");
     } finally {
       setIsLoading(false);
     }
   }
 
-  async function handleVerificarManual() {
+  async function handleDesconectar(inst: WhatsAppInstance) {
+    if (!confirm(`Desconectar o aparelho "${inst.instance_name || "Principal"}"?`)) return;
     setIsLoading(true);
     try {
-      const conectado = await verificarStatus(false);
-      if (!conectado) {
-        toast.info("Ainda aguardando leitura do QR Code pelo celular.");
-      }
-    } finally {
-      setIsLoading(false);
-    }
-  }
-
-  async function handleDesconectar() {
-    if (!confirm("Tem certeza que deseja desconectar o WhatsApp da sua organização?")) return;
-    setIsLoading(true);
-    try {
-      const res = await desconectarWhatsAppAction({ orgSlug });
+      const res = await desconectarWhatsAppAction({
+        orgSlug,
+        instanceId: inst.id,
+        sessionKey: inst.session_key,
+      });
       if (res.ok) {
-        setInstance((prev) => (prev ? { ...prev, status: "disconnected", phone_number: null, qr_code: null } : null));
-        setQrBase64(null);
-        toast.success("WhatsApp desconectado com sucesso.");
+        setInstances((prev) =>
+          prev.map((item) =>
+            item.id === inst.id
+              ? { ...item, status: "disconnected", phone_number: null, qr_code: null }
+              : item,
+          ),
+        );
+        toast.success("Aparelho desconectado.");
+        router.refresh();
       } else {
         toast.error(res.error || "Erro ao desconectar.");
       }
-    } catch {
-      toast.error("Erro inesperado ao desconectar.");
+    } finally {
+      setIsLoading(false);
+    }
+  }
+
+  async function handleVincularAgente(instanceId: string, agentId: string) {
+    const res = await vincularAgenteInstanciaAction({
+      orgSlug,
+      instanceId,
+      agentId: agentId || null,
+    });
+    if (!res.ok) {
+      toast.error(res.error || "Não foi possível trocar o agente.");
+      return;
+    }
+    setInstances((prev) =>
+      prev.map((item) => (item.id === instanceId ? { ...item, agent_id: agentId || null } : item)),
+    );
+    toast.success("Agente vinculado ao número!");
+    router.refresh();
+  }
+
+  async function handleCriarNumero(e: React.FormEvent) {
+    e.preventDefault();
+    setIsLoading(true);
+    try {
+      const res = await criarInstanciaWhatsAppAction({
+        orgSlug,
+        instanceName: newInstanceName,
+        agentId: newInstanceAgentId || null,
+      });
+      if (!res.ok) {
+        toast.error(res.error || "Erro ao adicionar número.");
+        return;
+      }
+      if (!res.data) return;
+      toast.success(`Número "${newInstanceName}" criado! Clique em Conectar QR Code para vincular o aparelho.`);
+      setNewInstanceName("");
+      setShowAddForm(false);
+      router.refresh();
+      // Reload clean state from server
+      window.location.reload();
+    } finally {
+      setIsLoading(false);
+    }
+  }
+
+  async function handleRemoverNumero(inst: WhatsAppInstance) {
+    if (!confirm(`Remover "${inst.instance_name || "este número"}" do workspace?`)) return;
+    setIsLoading(true);
+    try {
+      const res = await removerInstanciaWhatsAppAction({ orgSlug, instanceId: inst.id });
+      if (!res.ok) {
+        toast.error(res.error || "Erro ao remover número.");
+        return;
+      }
+      setInstances((prev) => prev.filter((item) => item.id !== inst.id));
+      toast.success("Número removido.");
+      router.refresh();
     } finally {
       setIsLoading(false);
     }
@@ -190,372 +276,433 @@ export function WhatsAppClient({ orgSlug, initialInstance }: Props) {
           wabaId,
           accessToken,
           phoneNumber,
+          sessionKey: primary?.session_key,
         },
       });
       if (res.ok) {
-        toast.success("Credenciais da Meta Cloud API salvas com sucesso!");
-        setInstance((prev) => (prev ? { ...prev, status: "connected", provider: "cloud_api", phone_number: phoneNumber } : null));
+        toast.success("Credenciais da Meta Cloud API salvas!");
+        router.refresh();
       } else {
-        toast.error(res.error || "Falha ao validar credenciais da Meta.");
+        toast.error(res.error || "Falha ao validar credenciais.");
       }
-    } catch {
-      toast.error("Erro ao salvar configuração.");
     } finally {
       setIsLoading(false);
     }
   }
 
   return (
-    <div className="space-y-6">
-      {/* Status da Instância */}
-      <Card className="border-border/60 bg-card/60 backdrop-blur">
-        <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-3">
-          <div className="space-y-1">
-            <CardTitle className="text-xl font-semibold flex items-center gap-2">
-              <SmartphoneIcon className="h-5 w-5 text-emerald-500" />
-              Conexão com WhatsApp & Celular
-            </CardTitle>
-            <CardDescription>
-              Associe o número de celular da sua empresa ao Agente de Atendimento inteligente.
-            </CardDescription>
+    <Tabs defaultValue="numeros" className="space-y-6">
+      <TabsList className="grid w-full max-w-md grid-cols-2">
+        <TabsTrigger value="numeros" className="gap-1.5 text-xs">
+          <QrCodeIcon className="h-3.5 w-3.5" />
+          Números &amp; Notificações
+        </TabsTrigger>
+        <TabsTrigger value="avancado" className="gap-1.5 text-xs">
+          <PlugIcon className="h-3.5 w-3.5" />
+          Avançado (Meta Cloud API)
+        </TabsTrigger>
+      </TabsList>
+
+      {/* Tab 1: Números Conectados + QR Code + Notificações */}
+      <TabsContent value="numeros" className="space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-semibold text-base">Aparelhos Conectados ({instances.length})</h2>
+            <p className="text-xs text-muted-foreground">
+              Cada número pode ter um agente exclusivo (ex: Recepção no principal, Vendas em outro número).
+            </p>
           </div>
-          <div className="flex items-center gap-2">
-            <BotToggle orgSlug={orgSlug} initialEnabled={instance?.bot_enabled ?? true} variant="compact" />
-            {isConnected ? (
-              <Badge variant="outline" className="bg-emerald-500/10 text-emerald-500 border-emerald-500/30 flex items-center gap-1.5 py-1 px-3">
-                <CheckCircle2Icon className="h-4 w-4" />
-                Conectado
-              </Badge>
-            ) : qrBase64 ? (
-              <Badge variant="outline" className="bg-amber-500/10 text-amber-500 border-amber-500/30 flex items-center gap-1.5 py-1 px-3">
-                <RefreshCwIcon className="h-4 w-4 animate-spin" />
-                Aguardando Leitura
-              </Badge>
-            ) : (
-              <Badge variant="outline" className="bg-destructive/10 text-destructive border-destructive/30 flex items-center gap-1.5 py-1 px-3">
-                <AlertCircleIcon className="h-4 w-4" />
-                Desconectado
-              </Badge>
-            )}
-          </div>
-        </CardHeader>
-        <CardContent>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2 border-t border-border/40 text-sm">
-            <div>
-              <span className="text-muted-foreground block text-xs">Número Vinculado:</span>
-              <span className="font-mono font-medium">{instance?.phone_number || "Nenhum número conectado"}</span>
-            </div>
-            <div>
-              <span className="text-muted-foreground block text-xs">Método de Conexão:</span>
-              <span className="capitalize">{instance?.provider === "cloud_api" ? "Meta Cloud API Oficial" : "WhatsApp Web (QR Code)"}</span>
-            </div>
-            <div>
-              <span className="text-muted-foreground block text-xs">Ações Rápidas:</span>
-              {isConnected ? (
-                <Button variant="destructive" size="sm" onClick={handleDesconectar} disabled={isLoading} className="h-8">
-                  <Trash2Icon className="h-3.5 w-3.5 mr-1" />
-                  Desconectar
-                </Button>
-              ) : (
-                <Button size="sm" onClick={handleGerarQr} disabled={isLoading} className="h-8 bg-emerald-600 hover:bg-emerald-700 text-white">
-                  <QrCodeIcon className="h-3.5 w-3.5 mr-1" />
-                  Conectar Aparelho
-                </Button>
-              )}
-            </div>
-          </div>
-        </CardContent>
-      </Card>
+          {canManage && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setShowAddForm((v) => !v)}
+              className="gap-1.5 text-xs"
+            >
+              <PlusIcon className="h-3.5 w-3.5" />
+              Adicionar Outro Número
+            </Button>
+          )}
+        </div>
 
-      {/* Controle de Ligar / Desligar Bot de Atendimento */}
-      <BotToggle orgSlug={orgSlug} initialEnabled={instance?.bot_enabled ?? true} variant="card" />
-
-      {/* Atalho para Personalização da Secretária */}
-      <Card className="border-primary/30 bg-primary/5">
-        <CardContent className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 p-4">
-          <div className="flex items-start gap-3">
-            <div className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary">
-              <SparklesIcon className="h-5 w-5" />
-            </div>
-            <div>
-              <p className="font-semibold text-sm">Personalizar Secretária & Serviços</p>
-              <p className="text-xs text-muted-foreground">
-                Defina o nome da assistente, tom de conversa e a tabela de preços/serviços que ela
-                usará para responder seus clientes neste WhatsApp.
-              </p>
-            </div>
-          </div>
-          <Button
-            render={<Link href={`/app/${orgSlug}/agentes/atendimento`} />}
-            nativeButton={false}
-            size="sm"
-            className="shrink-0 gap-1.5"
-          >
-            Personalizar Atendimento
-            <ArrowRightIcon className="h-4 w-4" />
-          </Button>
-        </CardContent>
-      </Card>
-
-      {/* Abas de Configuração de Conexão */}
-      <Tabs defaultValue="baileys" className="w-full">
-        <TabsList className="grid w-full grid-cols-2 max-w-md">
-          <TabsTrigger value="baileys" className="flex items-center gap-2">
-            <QrCodeIcon className="h-4 w-4" />
-            QR Code (WhatsApp Web)
-          </TabsTrigger>
-          <TabsTrigger value="meta" className="flex items-center gap-2">
-            <PlugIcon className="h-4 w-4" />
-            Meta Cloud API Oficial
-          </TabsTrigger>
-        </TabsList>
-
-        {/* Aba 1: QR Code Baileys */}
-        <TabsContent value="baileys" className="mt-4">
-          <Card className="border-border/60">
-            <CardHeader>
-              <CardTitle className="text-lg">Conexão Rápida por QR Code</CardTitle>
-              <CardDescription>
-                Conecte seu WhatsApp escaneando o código abaixo como um aparelho adicional.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-6">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-8 items-center">
-                {/* Passo a Passo */}
-                <div className="space-y-4">
-                  <h4 className="font-medium text-sm text-foreground">Passo a passo no celular:</h4>
-                  <ol className="list-decimal list-inside space-y-2 text-sm text-muted-foreground">
-                    <li>Abra o aplicativo do WhatsApp no celular da sua empresa.</li>
-                    <li>
-                      Toque no menu de opções <span className="text-foreground font-mono font-medium">(⋮)</span> no Android ou{" "}
-                      <span className="text-foreground font-medium">Configurações</span> no iPhone.
-                    </li>
-                    <li>
-                      Selecione <strong className="text-foreground">Aparelhos conectados</strong>.
-                    </li>
-                    <li>
-                      Toque em <strong className="text-foreground">Conectar um aparelho</strong>.
-                    </li>
-                    <li>Aponte a câmera do celular para o QR Code ao lado.</li>
-                  </ol>
-
-                  <div className="pt-2">
-                    <Button onClick={handleGerarQr} disabled={isLoading} variant="outline" className="flex items-center gap-2">
-                      <RefreshCwIcon className={`h-4 w-4 ${isLoading ? "animate-spin" : ""}`} />
-                      {qrBase64 ? "Atualizar QR Code" : "Gerar QR Code Agora"}
-                    </Button>
-                  </div>
-                </div>
-
-                {/* Exibição do QR Code */}
-                <div className="flex flex-col items-center justify-center p-6 bg-muted/20 border border-border/50 rounded-xl">
-                  {isConnected ? (
-                    <div className="text-center space-y-3 py-8">
-                      <div className="h-16 w-16 bg-emerald-500/10 text-emerald-500 rounded-full flex items-center justify-center mx-auto">
-                        <CheckCircle2Icon className="h-8 w-8" />
-                      </div>
-                      <h4 className="font-medium text-foreground">Aparelho Conectado com Sucesso!</h4>
-                      <p className="text-xs text-muted-foreground max-w-xs">
-                        Seu Agente de Atendimento já está respondendo às mensagens que chegarem neste WhatsApp.
-                      </p>
-                    </div>
-                  ) : qrBase64 ? (
-                    <div className="text-center space-y-3">
-                      <div className="bg-white p-3 rounded-lg shadow-sm border border-border inline-block">
-                        <img
-                          src={qrBase64.startsWith("data:") ? qrBase64 : `data:image/png;base64,${qrBase64}`}
-                          alt="QR Code WhatsApp"
-                          className="w-56 h-56 object-contain"
-                        />
-                      </div>
-                      <p className="text-xs text-muted-foreground animate-pulse">
-                        Aguardando leitura do QR Code pelo celular...
-                      </p>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        onClick={handleVerificarManual}
-                        disabled={isLoading}
-                        className="mt-2 text-xs"
-                      >
-                        <RefreshCwIcon className={`h-3 w-3 mr-1 ${isLoading ? "animate-spin" : ""}`} />
-                        Já escaneou? Verificar Conexão
-                      </Button>
-                    </div>
-                  ) : (
-                    <div className="text-center py-12 space-y-3">
-                      <QrCodeIcon className="h-12 w-12 text-muted-foreground/40 mx-auto" />
-                      <p className="text-sm text-muted-foreground">Clique no botão abaixo para gerar seu QR Code de conexão.</p>
-                      <Button onClick={handleGerarQr} disabled={isLoading} className="bg-emerald-600 hover:bg-emerald-700 text-white">
-                        Gerar QR Code
-                      </Button>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-        </TabsContent>
-
-        {/* Aba 2: Meta Cloud API Oficial */}
-        <TabsContent value="meta" className="mt-4">
-          <Card className="border-border/60">
-            <CardHeader>
-              <CardTitle className="text-lg">Configuração da Meta Cloud API Oficial</CardTitle>
-              <CardDescription>
-                Para empresas de médio e grande porte utilizando a API Oficial do WhatsApp Business da Meta.
+        {showAddForm && canManage && (
+          <Card className="border-primary/40 bg-primary/5">
+            <CardHeader className="pb-3">
+              <CardTitle className="text-sm">Novo Número de WhatsApp no Workspace</CardTitle>
+              <CardDescription className="text-xs">
+                Crie um novo canal e escolha qual agente responderá mensagens enviadas para ele.
               </CardDescription>
             </CardHeader>
             <CardContent>
-              <form onSubmit={handleSalvarCloudApi} className="space-y-4 max-w-xl">
-                <div className="space-y-2">
-                  <Label htmlFor="phoneNumberId">Phone Number ID da Meta</Label>
+              <form onSubmit={handleCriarNumero} className="grid grid-cols-1 gap-3 sm:grid-cols-3 items-end">
+                <div className="space-y-1.5">
+                  <Label className="text-xs">Nome de identificação</Label>
                   <Input
-                    id="phoneNumberId"
-                    value={phoneNumberId}
-                    onChange={(e) => setPhoneNumberId(e.target.value)}
-                    placeholder="Ex: 109283746592837"
-                    required
-                  />
-                  <p className="text-xs text-muted-foreground">Encontrado no painel de desenvolvedores do Meta for Developers.</p>
-                </div>
-
-                <div className="space-y-2">
-                  <Label htmlFor="wabaId">WhatsApp Business Account ID (WABA ID)</Label>
-                  <Input
-                    id="wabaId"
-                    value={wabaId}
-                    onChange={(e) => setWabaId(e.target.value)}
-                    placeholder="Ex: 928374659283746"
+                    value={newInstanceName}
+                    onChange={(e) => setNewInstanceName(e.target.value)}
+                    placeholder="Ex: Comercial / Suporte"
                     required
                   />
                 </div>
-
-                <div className="space-y-2">
-                  <Label htmlFor="accessToken">Token de Acesso Permanente (System User Token)</Label>
-                  <Input
-                    id="accessToken"
-                    type="password"
-                    value={accessToken}
-                    onChange={(e) => setAccessToken(e.target.value)}
-                    placeholder="EAA..."
-                    required
-                  />
-                  <p className="text-xs text-muted-foreground">Token com permissões de whatsapp_business_messaging.</p>
+                <div className="space-y-1.5">
+                  <Label className="text-xs">Agente responsável</Label>
+                  <select
+                    value={newInstanceAgentId}
+                    onChange={(e) => setNewInstanceAgentId(e.target.value)}
+                    className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-xs"
+                  >
+                    <option value="">Padrão do workspace (Atendimento)</option>
+                    {agents.map((ag) => (
+                      <option key={ag.id} value={ag.id}>
+                        {ag.name} (@{ag.slug})
+                      </option>
+                    ))}
+                  </select>
                 </div>
-
-                <div className="space-y-2">
-                  <Label htmlFor="phoneNumber">Número de Telefone (opcional)</Label>
-                  <Input
-                    id="phoneNumber"
-                    value={phoneNumber}
-                    onChange={(e) => setPhoneNumber(e.target.value)}
-                    placeholder="Ex: +55 (11) 98765-4321"
-                  />
-                </div>
-
-                <div className="pt-2">
-                  <Button type="submit" disabled={isLoading} className="bg-emerald-600 hover:bg-emerald-700 text-white">
-                    {isLoading ? "Salvando..." : "Salvar Configuração Meta"}
+                <div className="flex gap-2">
+                  <Button type="submit" disabled={isLoading} className="flex-1 text-xs">
+                    {isLoading ? "Criando..." : "Criar Canal"}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    onClick={() => setShowAddForm(false)}
+                    className="text-xs"
+                  >
+                    Cancelar
                   </Button>
                 </div>
               </form>
             </CardContent>
           </Card>
-        </TabsContent>
-      </Tabs>
+        )}
 
-      {/* Card de Notificações no WhatsApp do Dono / Gestor */}
-      <Card className="border-border/60">
-        <CardHeader>
-          <CardTitle className="text-lg">Alertas e Resumo no WhatsApp do Responsável</CardTitle>
-          <CardDescription>
-            Informe o número do dono ou gerente para receber alertas imediatos quando um cliente pedir atendimento humano e o Resumo Diário às 19h.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              setIsLoading(true);
-              const res = await salvarNotificacoesDonoAction({
-                orgSlug,
-                ownerNotifyPhone,
-                notifyHandoff,
-                notifyDailySummary,
-                autoRemindersEnabled,
-                autoFollowupEnabled,
-              });
-              setIsLoading(false);
-              if (res.ok) {
-                toast.success("Preferências de notificação salvas!");
-              } else {
-                toast.error(res.error || "Erro ao salvar preferências.");
-              }
-            }}
-            className="space-y-4 max-w-xl"
-          >
-            <div className="space-y-1.5">
-              <Label htmlFor="ownerNotifyPhone">WhatsApp do Responsável (com DDI + DDD)</Label>
-              <Input
-                id="ownerNotifyPhone"
-                value={ownerNotifyPhone}
-                onChange={(e) => setOwnerNotifyPhone(e.target.value)}
-                placeholder="Ex: 5511999998888"
-              />
-              <p className="text-xs text-muted-foreground">
-                Somente números, incluindo 55 + DDD + número.
-              </p>
-            </div>
+        {/* Lista limpa de instâncias */}
+        {instances.length === 0 ? (
+          <Card className="border-dashed">
+            <CardContent className="py-10 text-center space-y-3">
+              <SmartphoneIcon className="h-10 w-10 text-muted-foreground/40 mx-auto" />
+              <p className="text-sm font-medium">Nenhum WhatsApp conectado ainda</p>
+              <Button
+                onClick={() => handleGerarQr()}
+                disabled={isLoading}
+                className="bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5"
+              >
+                <QrCodeIcon className="h-4 w-4" />
+                Conectar WhatsApp Principal
+              </Button>
+            </CardContent>
+          </Card>
+        ) : (
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            {instances.map((inst) => {
+              const isConn = inst.status === "connected";
+              return (
+                <Card key={inst.id} className="border-border/80">
+                  <CardHeader className="pb-3 flex flex-row items-start justify-between gap-2">
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex items-center gap-2">
+                        <SmartphoneIcon className="h-4 w-4 text-emerald-500 shrink-0" />
+                        <CardTitle className="text-base truncate">
+                          {inst.instance_name || "WhatsApp Principal"}
+                        </CardTitle>
+                      </div>
+                      <p className="font-mono text-xs text-muted-foreground">
+                        {inst.phone_number || "Aguardando leitura do QR Code"}
+                      </p>
+                    </div>
+                    {isConn ? (
+                      <Badge
+                        variant="outline"
+                        className="bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30 gap-1 shrink-0"
+                      >
+                        <CheckCircle2Icon className="h-3.5 w-3.5" />
+                        Conectado
+                      </Badge>
+                    ) : (
+                      <Badge
+                        variant="outline"
+                        className="bg-amber-500/10 text-amber-600 border-amber-500/30 gap-1 shrink-0"
+                      >
+                        <AlertCircleIcon className="h-3.5 w-3.5" />
+                        Desconectado
+                      </Badge>
+                    )}
+                  </CardHeader>
 
-            <div className="space-y-2">
-              <label className="flex items-center gap-2 text-sm cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={notifyHandoff}
-                  onChange={(e) => setNotifyHandoff(e.target.checked)}
-                  className="accent-primary h-4 w-4"
+                  <CardContent className="space-y-4">
+                    <div className="space-y-1.5">
+                      <Label className="text-xs flex items-center gap-1.5 text-muted-foreground">
+                        <BotIcon className="h-3.5 w-3.5" />
+                        Agente que responde neste número:
+                      </Label>
+                      <select
+                        value={inst.agent_id ?? ""}
+                        disabled={!canManage || isLoading}
+                        onChange={(e) => handleVincularAgente(inst.id, e.target.value)}
+                        className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-xs"
+                      >
+                        <option value="">Padrão do workspace (Atendimento)</option>
+                        {agents.map((ag) => (
+                          <option key={ag.id} value={ag.id}>
+                            {ag.name} (@{ag.slug})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-3">
+                      <BotToggle
+                        orgSlug={orgSlug}
+                        instanceId={inst.id}
+                        initialEnabled={inst.bot_enabled}
+                        variant="compact"
+                      />
+
+                      <div className="flex items-center gap-1.5">
+                        {isConn ? (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => handleDesconectar(inst)}
+                            disabled={isLoading}
+                            className="h-7 text-xs text-destructive hover:text-destructive"
+                          >
+                            Desconectar
+                          </Button>
+                        ) : (
+                          <Button
+                            size="sm"
+                            onClick={() => handleGerarQr(inst)}
+                            disabled={isLoading}
+                            className="h-7 text-xs bg-emerald-600 hover:bg-emerald-700 text-white gap-1"
+                          >
+                            <QrCodeIcon className="h-3.5 w-3.5" />
+                            Gerar QR Code
+                          </Button>
+                        )}
+                        {canManage && instances.length > 1 && (
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            disabled={isLoading}
+                            onClick={() => handleRemoverNumero(inst)}
+                            title="Remover número"
+                            className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                          >
+                            <Trash2Icon className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  </CardContent>
+                </Card>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Área do QR Code ativo (apenas quando o selecionado não está conectado) */}
+        {selectedQrInstance && selectedQrInstance.status !== "connected" && (
+          <Card className="border-border/70">
+            <CardHeader>
+              <CardTitle className="text-base">
+                Conectar "{selectedQrInstance.instance_name || "WhatsApp"}" por QR Code
+              </CardTitle>
+              <CardDescription className="text-xs">
+                No WhatsApp do celular: Menu (⋮) / Configurações → Aparelhos conectados → Conectar um aparelho.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-col items-center justify-center py-6 space-y-3">
+              {activeQr ? (
+                <>
+                  <div className="bg-white p-3 rounded-lg border shadow-sm">
+                    <img
+                      src={activeQr.startsWith("data:") ? activeQr : `data:image/png;base64,${activeQr}`}
+                      alt="QR Code WhatsApp"
+                      className="w-52 h-52 object-contain"
+                    />
+                  </div>
+                  <p className="text-xs text-muted-foreground animate-pulse">
+                    Aguardando leitura pelo celular...
+                  </p>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => verificarStatus(selectedQrInstance, false)}
+                    disabled={isLoading}
+                    className="gap-1.5 text-xs"
+                  >
+                    <RefreshCwIcon className="h-3.5 w-3.5" />
+                    Verificar Conexão Agora
+                  </Button>
+                </>
+              ) : (
+                <Button
+                  onClick={() => handleGerarQr(selectedQrInstance)}
+                  disabled={isLoading}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5"
+                >
+                  <QrCodeIcon className="h-4 w-4" />
+                  Gerar QR Code de Conexão
+                </Button>
+              )}
+            </CardContent>
+          </Card>
+        )}
+
+        {/* Alertas do Responsável e Rotinas Automáticas */}
+        <Card className="border-border/70">
+          <CardHeader>
+            <CardTitle className="text-base">Alertas do Responsável &amp; Rotinas Automáticas</CardTitle>
+            <CardDescription className="text-xs">
+              Defina seu WhatsApp pessoal/gerencial para receber avisos de transbordo, resumo diário às 19h e lembretes para clientes.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setIsLoading(true);
+                const res = await salvarNotificacoesDonoAction({
+                  orgSlug,
+                  ownerNotifyPhone,
+                  notifyHandoff,
+                  notifyDailySummary,
+                  autoRemindersEnabled,
+                  autoFollowupEnabled,
+                });
+                setIsLoading(false);
+                if (res.ok) toast.success("Preferências de notificação salvas!");
+                else toast.error(res.error || "Erro ao salvar preferências.");
+              }}
+              className="space-y-4 max-w-xl"
+            >
+              <div className="space-y-1.5">
+                <Label htmlFor="ownerNotifyPhone" className="text-xs">
+                  WhatsApp do Responsável (DDI + DDD + número)
+                </Label>
+                <Input
+                  id="ownerNotifyPhone"
+                  value={ownerNotifyPhone}
+                  onChange={(e) => setOwnerNotifyPhone(e.target.value)}
+                  placeholder="Ex: 5511999998888"
                 />
-                Avisar imediatamente quando a IA transferir um cliente para humano
-              </label>
+              </div>
 
-              <label className="flex items-center gap-2 text-sm cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={notifyDailySummary}
-                  onChange={(e) => setNotifyDailySummary(e.target.checked)}
-                  className="accent-primary h-4 w-4"
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-xs">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={notifyHandoff}
+                    onChange={(e) => setNotifyHandoff(e.target.checked)}
+                    className="accent-primary h-4 w-4"
+                  />
+                  Avisar quando pedir humano
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={notifyDailySummary}
+                    onChange={(e) => setNotifyDailySummary(e.target.checked)}
+                    className="accent-primary h-4 w-4"
+                  />
+                  Resumo diário às 19h
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autoRemindersEnabled}
+                    onChange={(e) => setAutoRemindersEnabled(e.target.checked)}
+                    className="accent-primary h-4 w-4"
+                  />
+                  Lembretes 24h e 2h antes
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autoFollowupEnabled}
+                    onChange={(e) => setAutoFollowupEnabled(e.target.checked)}
+                    className="accent-primary h-4 w-4"
+                  />
+                  Follow-up 24h para leads
+                </label>
+              </div>
+
+              <Button type="submit" disabled={isLoading} variant="outline" size="sm">
+                {isLoading ? "Salvando..." : "Salvar Preferências"}
+              </Button>
+            </form>
+          </CardContent>
+        </Card>
+      </TabsContent>
+
+      {/* Tab 2: Meta Cloud API Oficial (avançado) */}
+      <TabsContent value="avancado">
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Meta Cloud API Oficial (Avançado)</CardTitle>
+            <CardDescription className="text-xs">
+              Opcional: use somente se sua empresa utilizar a API oficial da Meta em vez do QR Code local.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <form onSubmit={handleSalvarCloudApi} className="space-y-4 max-w-xl">
+              <div className="space-y-1.5">
+                <Label htmlFor="phoneNumberId" className="text-xs">
+                  Phone Number ID da Meta
+                </Label>
+                <Input
+                  id="phoneNumberId"
+                  value={phoneNumberId}
+                  onChange={(e) => setPhoneNumberId(e.target.value)}
+                  placeholder="Ex: 109283746592837"
+                  required
                 />
-                Enviar o Resumo Diário de Atendimentos (19h) no WhatsApp
-              </label>
-
-              <label className="flex items-center gap-2 text-sm cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={autoRemindersEnabled}
-                  onChange={(e) => setAutoRemindersEnabled(e.target.checked)}
-                  className="accent-primary h-4 w-4"
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="wabaId" className="text-xs">
+                  WhatsApp Business Account ID (WABA ID)
+                </Label>
+                <Input
+                  id="wabaId"
+                  value={wabaId}
+                  onChange={(e) => setWabaId(e.target.value)}
+                  placeholder="Ex: 928374659283746"
+                  required
                 />
-                Enviar lembretes automáticos aos clientes (24h e 2h antes da reserva)
-              </label>
-
-              <label className="flex items-center gap-2 text-sm cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={autoFollowupEnabled}
-                  onChange={(e) => setAutoFollowupEnabled(e.target.checked)}
-                  className="accent-primary h-4 w-4"
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="accessToken" className="text-xs">
+                  Token de Acesso Permanente
+                </Label>
+                <Input
+                  id="accessToken"
+                  type="password"
+                  value={accessToken}
+                  onChange={(e) => setAccessToken(e.target.value)}
+                  placeholder="EAA..."
+                  required
                 />
-                Enviar follow-up automático após 24h se o lead parar de responder
-              </label>
-            </div>
-
-            <Button type="submit" disabled={isLoading} variant="outline">
-              {isLoading ? "Salvando..." : "Salvar Alertas do Responsável"}
-            </Button>
-          </form>
-        </CardContent>
-      </Card>
-    </div>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="phoneNumber" className="text-xs">
+                  Número de Telefone (opcional)
+                </Label>
+                <Input
+                  id="phoneNumber"
+                  value={phoneNumber}
+                  onChange={(e) => setPhoneNumber(e.target.value)}
+                  placeholder="Ex: +55 (11) 98765-4321"
+                />
+              </div>
+              <Button type="submit" disabled={isLoading}>
+                {isLoading ? "Salvando..." : "Salvar Configuração Meta"}
+              </Button>
+            </form>
+          </CardContent>
+        </Card>
+      </TabsContent>
+    </Tabs>
   );
 }

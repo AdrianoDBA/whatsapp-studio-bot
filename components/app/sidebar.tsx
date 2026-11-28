@@ -15,11 +15,12 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
 } from "@/components/ui/sidebar";
+import { appConfig } from "@/config/app.config";
 import {
   navItems as configuredNavItems,
   platformNavItems as configuredPlatformItems,
+  type NavGroup,
 } from "@/config/nav.config";
-import { appConfig } from "@/config/app.config";
 import { OrgSwitcher, type OrgSwitcherOrg } from "./org-switcher";
 
 type Props = {
@@ -27,19 +28,13 @@ type Props = {
   currentOrg: OrgSwitcherOrg;
   orgs: OrgSwitcherOrg[];
   currentRole: "owner" | "admin" | "member";
-  /**
-   * Essa pessoa é dona da plataforma? Quem é vê um grupo a mais na barra, com
-   * a tela de chaves que vale pra todos os workspaces.
-   *
-   * Esconder o link NÃO é a proteção: a própria página confere de novo, com
-   * `requirePlatformAdmin()`. Isto aqui só evita mostrar pra quem não usa.
-   */
   isPlatformAdmin: boolean;
 };
 
 type NavRenderItem = {
   href: string;
   label: string;
+  group: NavGroup;
   icon: React.ComponentType<{ className?: string }>;
 };
 
@@ -52,11 +47,13 @@ export function AppSidebar({ orgSlug, currentOrg, orgs, currentRole, isPlatformA
     .map((item) => ({
       href: `${base}${item.path}`,
       label: item.label,
+      group: item.group ?? (item.path.startsWith("/settings/") ? "config" : "atendimento"),
       icon: item.icon,
     }));
 
-  const mainItems = allItems.filter((i) => !i.href.includes("/settings/"));
-  const settingsItems = allItems.filter((i) => i.href.includes("/settings/"));
+  const atendimentoItems = allItems.filter((i) => i.group === "atendimento");
+  const canaisItems = allItems.filter((i) => i.group === "canais");
+  const settingsItems = allItems.filter((i) => i.group === "config");
 
   return (
     <Sidebar collapsible="icon">
@@ -65,12 +62,25 @@ export function AppSidebar({ orgSlug, currentOrg, orgs, currentRole, isPlatformA
       </SidebarHeader>
       <SidebarContent>
         <SidebarGroup>
-          <SidebarGroupLabel className="label-mono px-3 pt-1 text-[10px]">
-            workspace
+          <SidebarGroupLabel className="px-3 pt-1 text-[11px] font-medium text-muted-foreground/80">
+            Atendimento
           </SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
-              {mainItems.map((item) => (
+              {atendimentoItems.map((item) => (
+                <NavLink key={item.href} item={item} pathname={pathname} />
+              ))}
+            </SidebarMenu>
+          </SidebarGroupContent>
+        </SidebarGroup>
+
+        <SidebarGroup>
+          <SidebarGroupLabel className="px-3 pt-1 text-[11px] font-medium text-muted-foreground/80">
+            Canais &amp; Base
+          </SidebarGroupLabel>
+          <SidebarGroupContent>
+            <SidebarMenu>
+              {canaisItems.map((item) => (
                 <NavLink key={item.href} item={item} pathname={pathname} />
               ))}
             </SidebarMenu>
@@ -79,8 +89,8 @@ export function AppSidebar({ orgSlug, currentOrg, orgs, currentRole, isPlatformA
 
         {settingsItems.length > 0 && (
           <SidebarGroup>
-            <SidebarGroupLabel className="label-mono px-3 pt-1 text-[10px]">
-              configurações
+            <SidebarGroupLabel className="px-3 pt-1 text-[11px] font-medium text-muted-foreground/80">
+              Configurações
             </SidebarGroupLabel>
             <SidebarGroupContent>
               <SidebarMenu>
@@ -94,15 +104,20 @@ export function AppSidebar({ orgSlug, currentOrg, orgs, currentRole, isPlatformA
 
         {isPlatformAdmin && (
           <SidebarGroup>
-            <SidebarGroupLabel className="label-mono px-3 pt-1 text-[10px]">
-              plataforma
+            <SidebarGroupLabel className="px-3 pt-1 text-[11px] font-medium text-muted-foreground/80">
+              Plataforma
             </SidebarGroupLabel>
             <SidebarGroupContent>
               <SidebarMenu>
                 {configuredPlatformItems.map((item) => (
                   <NavLink
                     key={item.href}
-                    item={{ href: item.href, label: item.label, icon: item.icon }}
+                    item={{
+                      href: item.href,
+                      label: item.label,
+                      group: "config",
+                      icon: item.icon,
+                    }}
                     pathname={pathname}
                   />
                 ))}
@@ -113,7 +128,7 @@ export function AppSidebar({ orgSlug, currentOrg, orgs, currentRole, isPlatformA
       </SidebarContent>
       <SidebarFooter className="border-t border-sidebar-border">
         <div className="flex items-center justify-between px-2 py-1.5">
-          <span className="label-mono">v{appConfig.version}</span>
+          <span className="font-mono text-[11px] text-muted-foreground">v{appConfig.version}</span>
           <Link
             href={`${base}/settings/profile`}
             className="grid h-7 w-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground"
