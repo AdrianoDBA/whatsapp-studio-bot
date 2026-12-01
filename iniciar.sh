@@ -19,6 +19,9 @@ if [ ! -f "$DIR/.env.local" ]; then
   fi
 fi
 
+# 1b. Exibe status da licença deste computador
+node "$DIR/scripts/verificar-licenca.mjs" || true
+
 # 2. Confere se o Supabase local está ativo
 if ! npx supabase status >/dev/null 2>&1; then
   echo "🐘 Iniciando banco de dados e pgvector local (Supabase)..."

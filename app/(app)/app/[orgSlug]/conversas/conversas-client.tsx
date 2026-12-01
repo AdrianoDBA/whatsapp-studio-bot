@@ -31,6 +31,12 @@ import {
   resolverTransbordoAction,
   trocarAgenteConversaAction,
 } from "@/lib/whatsapp/conversations-actions";
+import { classificarContatoRapidoAction } from "@/lib/contacts/actions";
+import {
+  CONTACT_CATEGORY_LABELS,
+  type ContactBotMode,
+  type ContactCategory,
+} from "@/lib/contacts/schema";
 import { LEAD_STAGES, type LeadStage } from "@/lib/whatsapp/conversations-schema";
 import type { Tables } from "@/types/supabase";
 
@@ -86,11 +92,23 @@ type AgentOption = {
   status: string;
 };
 
+type ContactLite = {
+  id: string;
+  phone: string;
+  phone_last8: string | null;
+  name: string;
+  nickname: string | null;
+  category: string;
+  relationship_label: string | null;
+  bot_mode: string;
+};
+
 type Props = {
   orgSlug: string;
   initialConversations: Conversation[];
   initialMessages: Message[];
   agents: AgentOption[];
+  initialContacts: ContactLite[];
 };
 
 export function ConversasClient({
@@ -98,10 +116,12 @@ export function ConversasClient({
   initialConversations,
   initialMessages,
   agents,
+  initialContacts,
 }: Props) {
   const router = useRouter();
   const [conversations, setConversations] = useState(initialConversations);
   const [messages, setMessages] = useState(initialMessages);
+  const [contacts, setContacts] = useState(initialContacts);
   const [selectedId, setSelectedId] = useState<string | null>(
     initialConversations[0]?.id ?? null,
   );
@@ -301,6 +321,51 @@ export function ConversasClient({
     });
   }
 
+  function findContactForPhone(phone: string): ContactLite | undefined {
+    const digits = phone.replace(/\D/g, "");
+    const last8 = digits.slice(-8);
+    return (
+      contacts.find((c) => c.phone === digits) ??
+      (last8.length === 8 ? contacts.find((c) => c.phone_last8 === last8) : undefined)
+    );
+  }
+
+  function handleQuickClassify(conv: Conversation, modeKey: string) {
+    const [catRaw, botRaw] = modeKey.split(":");
+    const category = (catRaw || "outro") as ContactCategory;
+    const botMode = (botRaw || "comercial") as ContactBotMode;
+    startTransition(async () => {
+      const res = await classificarContatoRapidoAction({
+        orgSlug,
+        phone: conv.contact_phone,
+        name: conv.contact_name || conv.contact_phone,
+        category,
+        botMode,
+      });
+      if (!res.ok) {
+        toast.error(res.error || "Não foi possível classificar o contato.");
+        return;
+      }
+      const digits = conv.contact_phone.replace(/\D/g, "");
+      setContacts((prev) => {
+        const idx = prev.findIndex((c) => c.phone === digits || c.phone_last8 === digits.slice(-8));
+        const nextRow: ContactLite = {
+          id: idx >= 0 ? (prev[idx]?.id ?? digits) : digits,
+          phone: digits,
+          phone_last8: digits.slice(-8),
+          name: conv.contact_name || conv.contact_phone,
+          nickname: idx >= 0 ? (prev[idx]?.nickname ?? null) : null,
+          category,
+          relationship_label: idx >= 0 ? (prev[idx]?.relationship_label ?? null) : null,
+          bot_mode: botMode,
+        };
+        if (idx >= 0) return prev.map((c, i) => (i === idx ? nextRow : c));
+        return [...prev, nextRow];
+      });
+      toast.success(`Contato marcado como ${CONTACT_CATEGORY_LABELS[category]}.`);
+    });
+  }
+
   function handleExportCsv() {
     const header = ["Nome", "Telefone", "Estágio", "Bot Pausado", "Transbordo", "Última Mensagem", "Anotações"];
     const rows = filteredConversations.map((c) => [
@@ -496,6 +561,7 @@ export function ConversasClient({
               {filteredConversations.map((conv) => {
                 const isSelected = activeConversation?.id === conv.id;
                 const stage = ((conv.lead_stage as LeadStage) || "novo") as LeadStage;
+                const matchedContact = findContactForPhone(conv.contact_phone);
                 return (
                   <button
                     key={conv.id}
@@ -508,11 +574,18 @@ export function ConversasClient({
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <p className="font-medium text-sm truncate">
-                          {conv.contact_name || conv.contact_phone}
+                          {matchedContact?.nickname || conv.contact_name || conv.contact_phone}
                         </p>
                         <p className="font-mono text-[11px] text-muted-foreground">
                           +{conv.contact_phone}
                         </p>
+                        {matchedContact && (matchedContact.category === "familiar" || matchedContact.category === "amigo" || matchedContact.bot_mode === "silencioso") && (
+                          <p className="mt-0.5 text-[10px] font-medium text-rose-600 dark:text-rose-400 truncate">
+                            {matchedContact.bot_mode === "silencioso"
+                              ? "🔇 Silencioso"
+                              : `${CONTACT_CATEGORY_LABELS[(matchedContact.category as ContactCategory) || "outro"]}${matchedContact.relationship_label ? ` (${matchedContact.relationship_label})` : ""}`}
+                          </p>
+                        )}
                         {conv.active_agent_id && (
                           <p className="mt-0.5 text-[10px] text-primary/90 truncate">
                             Agente: {agents.find((a) => a.id === conv.active_agent_id)?.name ?? "IA"}
@@ -619,6 +692,24 @@ export function ConversasClient({
                             {ag.name}
                           </option>
                         ))}
+                    </select>
+                    <span className="text-[11px] font-medium text-muted-foreground">Relação:</span>
+                    <select
+                      value={(() => {
+                        const mc = findContactForPhone(activeConversation.contact_phone);
+                        return mc ? `${mc.category}:${mc.bot_mode}` : "cliente:comercial";
+                      })()}
+                      disabled={isPending}
+                      onChange={(e) => handleQuickClassify(activeConversation, e.target.value)}
+                      className="h-7 rounded-md border border-input bg-background px-2 text-xs"
+                    >
+                      <option value="cliente:comercial">Cliente (Comercial)</option>
+                      <option value="cliente_vip:comercial">Cliente VIP (Comercial)</option>
+                      <option value="familiar:pessoal">Familiar (Modo Pessoal)</option>
+                      <option value="familiar:avisar_dono">Familiar (Pessoal + Avisar)</option>
+                      <option value="familiar:silencioso">Familiar (Silencioso)</option>
+                      <option value="amigo:pessoal">Amigo (Modo Pessoal)</option>
+                      <option value="amigo:silencioso">Amigo (Silencioso)</option>
                     </select>
                     <span className="text-[11px] font-medium text-muted-foreground">Funil:</span>
                     <select

@@ -165,6 +165,14 @@ function criarAcessos(supabase: SupabaseClient<Database>, organizationId: string
       delete: () =>
         supabase.from("blocked_dates").delete().eq("organization_id", organizationId),
     },
+    contacts: {
+      select: () => supabase.from("contacts").select("*").eq("organization_id", organizationId),
+      insert: (values: Omit<TablesInsert<"contacts">, "organization_id">) =>
+        supabase.from("contacts").insert({ ...values, organization_id: organizationId }),
+      update: (patch: Omit<TablesUpdate<"contacts">, "organization_id">) =>
+        supabase.from("contacts").update(patch).eq("organization_id", organizationId),
+      delete: () => supabase.from("contacts").delete().eq("organization_id", organizationId),
+    },
     /**
      * ⚠️ ATENÇÃO: `select()` TRAZ A COLUNA `embedding` INTEIRA — são 1536
      * números, uns 20 KB POR LINHA. Cinco linhas já passam de 100 KB, e o teto
@@ -257,6 +265,21 @@ function criarAcessos(supabase: SupabaseClient<Database>, organizationId: string
       update: (patch: Omit<TablesUpdate<"org_ai_spend">, "organization_id" | "created_by">) =>
         supabase.from("org_ai_spend").update(patch).eq("organization_id", organizationId),
       delete: () => supabase.from("org_ai_spend").delete().eq("organization_id", organizationId),
+    },
+    owner_personal_settings: {
+      select: () =>
+        supabase.from("owner_personal_settings").select("*").eq("organization_id", organizationId),
+      insert: (values: Omit<TablesInsert<"owner_personal_settings">, "organization_id">) =>
+        supabase
+          .from("owner_personal_settings")
+          .insert({ ...values, organization_id: organizationId }),
+      update: (patch: Omit<TablesUpdate<"owner_personal_settings">, "organization_id">) =>
+        supabase
+          .from("owner_personal_settings")
+          .update(patch)
+          .eq("organization_id", organizationId),
+      delete: () =>
+        supabase.from("owner_personal_settings").delete().eq("organization_id", organizationId),
     },
     schedules: {
       select: () => supabase.from("schedules").select("*").eq("organization_id", organizationId),

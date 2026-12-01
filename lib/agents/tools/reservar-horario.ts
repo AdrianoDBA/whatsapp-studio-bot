@@ -9,6 +9,8 @@ const APPOINTMENT_CATEGORIES = [
   "entrega",
   "cobranca",
   "tarefa",
+  "pessoal",
+  "familia",
   "outro",
 ] as const;
 

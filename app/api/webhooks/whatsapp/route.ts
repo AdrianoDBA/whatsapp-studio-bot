@@ -4,7 +4,12 @@ import type { AgentRunMessage } from "@/lib/agents/schemas";
 import { DEFAULT_MODEL_ID } from "@/lib/ai/catalog";
 import { createImpersonatedClient } from "@/lib/automation/impersonate";
 import { systemPool } from "@/lib/automation/pg";
+import { getLicenseStatus } from "@/lib/license/verify";
 import { logError } from "@/lib/logger";
+import {
+  loadPersonalReplyContext,
+  resolveContactByPhone,
+} from "@/lib/personal/personal-context";
 import {
   agendarRespostaComDebounce,
   getWhatsAppDebounceMs,
@@ -15,7 +20,11 @@ import {
   entenderMidiaWhatsApp,
   type WhatsAppIncomingMedia,
 } from "@/lib/whatsapp/media";
-import { enviarMensagemWhatsApp, enviarPresencaWhatsApp } from "@/lib/whatsapp/send";
+import {
+  enviarMensagemWhatsApp,
+  enviarPresencaWhatsApp,
+  notificarDonoWhatsApp,
+} from "@/lib/whatsapp/send";
 
 export const runtime = "nodejs";
 
@@ -315,7 +324,13 @@ export async function POST(req: Request) {
           [org.id, conversation.id, cleanText, providerMsgId],
         );
 
-        // 4. Verifica travas de pausa: global (instância) e individual (por contato)
+        // 4. Verifica licença deste computador + travas de pausa + modo silencioso de contato pessoal
+        const license = getLicenseStatus();
+        if (!license.valid) {
+          console.warn(`[webhook/whatsapp] Licença bloqueada (${license.reason}). Resposta automática pausada.`);
+          return;
+        }
+
         if (matchedInstance && matchedInstance.bot_enabled === false) {
           console.log(
             `[webhook/whatsapp] Bot desligado na instância ${activeSessionKey} (org=${org.id}). Mensagem salva na Inbox.`,
@@ -326,6 +341,14 @@ export async function POST(req: Request) {
         if (conversation.bot_paused) {
           console.log(
             `[webhook/whatsapp] Bot pausado para o contato ${contactPhone} (org=${org.id}). Mensagem salva na Inbox.`,
+          );
+          return;
+        }
+
+        const matchedContact = await resolveContactByPhone(pool, org.id, contactPhone);
+        if (matchedContact?.bot_mode === "silencioso") {
+          console.log(
+            `[webhook/whatsapp] Contato ${matchedContact.name} (${matchedContact.category}) em modo silencioso. Salvo na Inbox.`,
           );
           return;
         }
@@ -448,7 +471,11 @@ export async function POST(req: Request) {
               return;
             }
 
-            // Carrega serviços ativos, histórico da conversa e colegas de equipe disponíveis
+            const isPersonalContactMode =
+              matchedContact &&
+              (matchedContact.bot_mode === "pessoal" || matchedContact.bot_mode === "avisar_dono");
+
+            // Carrega serviços ativos, histórico da conversa e colegas (ou contexto pessoal caloroso)
             const [servicesRes, historyRes, teamAgentsRes] = await Promise.all([
               innerPool.query(
                 `SELECT name, description, price_cents, duration_minutes, is_addon
@@ -473,6 +500,29 @@ export async function POST(req: Request) {
                 [org.id, agent.id],
               ),
             ]);
+
+            let effectiveAgent = agent;
+            let personalMeta: Record<string, unknown> | null = null;
+            if (isPersonalContactMode && matchedContact) {
+              const personalCtx = await loadPersonalReplyContext({
+                pool: innerPool,
+                organizationId: org.id,
+                orgName: cfg.companyName || org.name,
+                assistantName: cfg.assistantName || agent.name || "Secretária",
+                contact: matchedContact,
+              });
+              effectiveAgent = {
+                ...agent,
+                system_prompt: personalCtx.systemPrompt,
+                tools: ["salvar-registro", "consultar-registros", "solicitar-humano"],
+              };
+              personalMeta = {
+                modo_atendimento: "pessoal_familiar_amigo",
+                contato_categoria: matchedContact.category,
+                parentesco_relacao: matchedContact.relationship_label,
+                apelido: matchedContact.nickname,
+              };
+            }
 
             const catalogoServicosAtivos = servicesRes.rows.map((s) => ({
               nome: String(s.name),
@@ -519,15 +569,16 @@ export async function POST(req: Request) {
                   messages: historyMessages,
                   data: {
                     canal: "whatsapp",
-                    agente_atual: { slug: agent.slug, nome: agent.name },
+                    agente_atual: { slug: effectiveAgent.slug, nome: effectiveAgent.name },
                     conversation_id: conversation.id,
                     contato_telefone: contactPhone,
-                    contato_nome: senderName,
+                    contato_nome: matchedContact?.name || senderName,
                     contato_jid: from,
-                    ...(catalogoServicosAtivos.length > 0
+                    ...(personalMeta ?? {}),
+                    ...(!isPersonalContactMode && catalogoServicosAtivos.length > 0
                       ? { catalogo_servicos_ativos: catalogoServicosAtivos }
                       : {}),
-                    ...(equipeAgentesDisponiveis.length > 0
+                    ...(!isPersonalContactMode && equipeAgentesDisponiveis.length > 0
                       ? { equipe_agentes_disponiveis: equipeAgentesDisponiveis }
                       : {}),
                   },
@@ -535,7 +586,7 @@ export async function POST(req: Request) {
 
                 let outcome = await runAgent({
                   supabase: imp.sessao.supabase,
-                  agent,
+                  agent: effectiveAgent,
                   organization: org,
                   user: { id: imp.sessao.userId, role: imp.sessao.role },
                   triggerKind: "webhook",
@@ -547,7 +598,7 @@ export async function POST(req: Request) {
                 // já possui chave gratuita do Google Gemini, corrige o agente e re-executa.
                 if (
                   !outcome.ok &&
-                  !String(agent.model || "").startsWith("google:") &&
+                  !String(effectiveAgent.model || "").startsWith("google:") &&
                   outcome.error.toLowerCase().includes("falta cadastrar a chave")
                 ) {
                   const hasGoogleKey = await innerPool.query(
@@ -557,11 +608,11 @@ export async function POST(req: Request) {
                   if (hasGoogleKey.rows.length > 0) {
                     await innerPool.query(
                       `UPDATE public.agents SET model = $1, updated_at = now() WHERE id = $2`,
-                      [DEFAULT_MODEL_ID, agent.id],
+                      [DEFAULT_MODEL_ID, effectiveAgent.id],
                     );
                     outcome = await runAgent({
                       supabase: imp.sessao.supabase,
-                      agent: { ...agent, model: DEFAULT_MODEL_ID },
+                      agent: { ...effectiveAgent, model: DEFAULT_MODEL_ID },
                       organization: org,
                       user: { id: imp.sessao.userId, role: imp.sessao.role },
                       triggerKind: "webhook",
@@ -631,6 +682,18 @@ export async function POST(req: Request) {
                WHERE id = $2`,
               [respostaTexto.slice(0, 200), conversation.id],
             );
+
+            if (matchedContact?.bot_mode === "avisar_dono") {
+              const who = matchedContact.nickname || matchedContact.name;
+              const rel = matchedContact.relationship_label
+                ? ` (${matchedContact.relationship_label})`
+                : "";
+              await notificarDonoWhatsApp({
+                organizationId: org.id,
+                kind: "handoff",
+                text: `💬 *${who}${rel}* mandou mensagem agora no WhatsApp:\n"${cleanText.slice(0, 240)}"\n\n🤖 Respondi em modo pessoal: "${respostaTexto.slice(0, 200)}"`,
+              }).catch(() => {});
+            }
           } catch (debouncedErr) {
             logError("whatsapp.debouncedReplyError", debouncedErr);
           }

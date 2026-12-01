@@ -68,6 +68,8 @@ const CATEGORY_LABELS: Record<AppointmentCategory, string> = {
   entrega: "Entrega",
   cobranca: "Cobrança",
   tarefa: "Tarefa",
+  pessoal: "Pessoal",
+  familia: "Família",
   outro: "Outro",
 };
 

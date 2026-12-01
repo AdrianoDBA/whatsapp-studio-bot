@@ -6,6 +6,7 @@ import {
   BuildingIcon,
   CalendarClockIcon,
   CalendarIcon,
+  ContactIcon,
   DollarSignIcon,
   GaugeIcon,
   HomeIcon,
@@ -40,6 +41,7 @@ export const navItems: NavItem[] = [
   // Grupo 1: Atendimento (uso diário)
   { path: "/dashboard", label: "Início", icon: HomeIcon, group: "atendimento" },
   { path: "/conversas", label: "Conversas", icon: MessageSquareIcon, group: "atendimento" },
+  { path: "/contatos", label: "Contatos", icon: ContactIcon, group: "atendimento" },
   { path: "/agenda", label: "Agenda & Registros", icon: CalendarIcon, group: "atendimento" },
   { path: "/agentes", label: "Agentes", icon: BotIcon, group: "atendimento" },
 

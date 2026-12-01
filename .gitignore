@@ -72,3 +72,4 @@ whatsapp-gateway/node_modules/
 whatsapp-gateway/auth_session/
 backups/
 .cache/
+.atendeai-license.json

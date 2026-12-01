@@ -20,6 +20,7 @@ import { updateSession } from "@/lib/supabase/middleware";
 /** Páginas que qualquer pessoa pode abrir sem estar logada. */
 const PUBLIC_PATHS = [
   "/",
+  "/ativar",
   "/login",
   "/signup",
   "/reset-password",

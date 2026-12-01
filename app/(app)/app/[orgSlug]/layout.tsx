@@ -1,10 +1,11 @@
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import type { ReactNode } from "react";
 import { BudgetBanner } from "@/components/app/budget-banner";
 import { AppHeader } from "@/components/app/header";
 import { AppSidebar } from "@/components/app/sidebar";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { isPlatformAdmin, requireOrgMember } from "@/lib/auth/guards";
+import { getLicenseStatus } from "@/lib/license/verify";
 import { getBudgetStatus } from "@/lib/limits/queries";
 import { getUserOrgs } from "@/lib/orgs/queries";
 import { createClient } from "@/lib/supabase/server";
@@ -20,6 +21,11 @@ type Props = {
 };
 
 export default async function AppLayout({ children, params }: Props) {
+  const license = getLicenseStatus();
+  if (!license.valid) {
+    redirect("/ativar");
+  }
+
   const { orgSlug } = await params;
   const { user, org, role } = await requireOrgMember({ orgSlug });
   const orgs = await getUserOrgs(user.id);

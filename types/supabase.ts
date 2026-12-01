@@ -508,6 +508,65 @@ export type Database = {
           },
         ];
       };
+      contacts: {
+        Row: {
+          birthday: string | null;
+          bot_mode: string;
+          category: string;
+          created_at: string;
+          id: string;
+          name: string;
+          nickname: string | null;
+          organization_id: string;
+          personal_notes: string | null;
+          phone: string;
+          phone_last8: string | null;
+          relationship_label: string | null;
+          source: string;
+          updated_at: string;
+        };
+        Insert: {
+          birthday?: string | null;
+          bot_mode?: string;
+          category?: string;
+          created_at?: string;
+          id?: string;
+          name: string;
+          nickname?: string | null;
+          organization_id: string;
+          personal_notes?: string | null;
+          phone: string;
+          phone_last8?: string | null;
+          relationship_label?: string | null;
+          source?: string;
+          updated_at?: string;
+        };
+        Update: {
+          birthday?: string | null;
+          bot_mode?: string;
+          category?: string;
+          created_at?: string;
+          id?: string;
+          name?: string;
+          nickname?: string | null;
+          organization_id?: string;
+          personal_notes?: string | null;
+          phone?: string;
+          phone_last8?: string | null;
+          relationship_label?: string | null;
+          source?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "contacts_organization_id_fkey";
+            columns: ["organization_id"];
+            isOneToOne: false;
+            referencedRelation: "organizations";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       credentials: {
         Row: {
           ciphertext: string;
@@ -1071,6 +1130,59 @@ export type Database = {
           updated_at?: string;
         };
         Relationships: [];
+      };
+      owner_personal_settings: {
+        Row: {
+          city_lat: number | null;
+          city_lon: number | null;
+          city_name: string | null;
+          created_at: string;
+          ics_calendar_url: string | null;
+          organization_id: string;
+          owner_display_name: string | null;
+          quick_status: string;
+          quick_status_note: string | null;
+          quick_status_until: string | null;
+          timezone: string;
+          updated_at: string;
+        };
+        Insert: {
+          city_lat?: number | null;
+          city_lon?: number | null;
+          city_name?: string | null;
+          created_at?: string;
+          ics_calendar_url?: string | null;
+          organization_id: string;
+          owner_display_name?: string | null;
+          quick_status?: string;
+          quick_status_note?: string | null;
+          quick_status_until?: string | null;
+          timezone?: string;
+          updated_at?: string;
+        };
+        Update: {
+          city_lat?: number | null;
+          city_lon?: number | null;
+          city_name?: string | null;
+          created_at?: string;
+          ics_calendar_url?: string | null;
+          organization_id?: string;
+          owner_display_name?: string | null;
+          quick_status?: string;
+          quick_status_note?: string | null;
+          quick_status_until?: string | null;
+          timezone?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "owner_personal_settings_organization_id_fkey";
+            columns: ["organization_id"];
+            isOneToOne: true;
+            referencedRelation: "organizations";
+            referencedColumns: ["id"];
+          },
+        ];
       };
       platform_admins: {
         Row: {

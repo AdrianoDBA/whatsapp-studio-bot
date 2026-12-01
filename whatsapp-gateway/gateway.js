@@ -15,7 +15,62 @@ const express = require('express');
 const pino = require('pino');
 const path = require('node:path');
 const fs = require('node:fs');
+const os = require('node:os');
+const { execFileSync } = require('node:child_process');
 const crypto = require('node:crypto');
+
+const LICENSE_PUBLIC_KEY_PEM = `-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAU276DHkWmObnhUfXwiuH/ZVRgvsVr3hhLg8E7fydV0k=
+-----END PUBLIC KEY-----`;
+
+let cachedGwMachineId = null;
+function getGatewayMachineId() {
+  if (cachedGwMachineId) return cachedGwMachineId;
+  const parts = [];
+  if (process.platform === 'darwin') {
+    try {
+      const out = execFileSync('ioreg', ['-rd1', '-c', 'IOPlatformExpertDevice'], { encoding: 'utf8', timeout: 2000 });
+      const m = out.match(/"IOPlatformUUID"\s*=\s*"([^"]+)"/);
+      if (m?.[1]) parts.push(`mac:${m[1].trim()}`);
+    } catch {}
+  } else if (process.platform === 'linux') {
+    for (const p of ['/etc/machine-id', '/var/lib/dbus/machine-id']) {
+      if (fs.existsSync(p)) {
+        const id = fs.readFileSync(p, 'utf8').trim();
+        if (id) { parts.push(`linux:${id}`); break; }
+      }
+    }
+  }
+  if (parts.length === 0) parts.push(`${os.platform()}|${os.arch()}|${os.hostname()}`);
+  const h = crypto.createHash('sha256').update(`atendeai-machine-v1:${parts.join('|')}`).digest('hex').slice(0, 12).toUpperCase();
+  cachedGwMachineId = `ATD-${h.slice(0, 4)}-${h.slice(4, 8)}-${h.slice(8, 12)}`;
+  return cachedGwMachineId;
+}
+
+function checkGatewayLicense() {
+  const licPath = path.join(__dirname, '..', '.atendeai-license.json');
+  let token = (process.env.ATENDEAI_LICENSE_KEY || '').trim();
+  if (!token && fs.existsSync(licPath)) {
+    try {
+      token = String(JSON.parse(fs.readFileSync(licPath, 'utf8')).key || '').trim();
+    } catch {}
+  }
+  if (!token) return false;
+  const parts = token.split('.');
+  if (parts.length !== 3 || parts[0] !== 'ATD1') return false;
+  try {
+    const pub = crypto.createPublicKey(LICENSE_PUBLIC_KEY_PEM);
+    const okSig = crypto.verify(null, Buffer.from(parts[1], 'utf8'), pub, Buffer.from(parts[2], 'base64url'));
+    if (!okSig) return false;
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+    const machineId = getGatewayMachineId();
+    if (payload.machineId !== '*' && payload.machineId.toUpperCase() !== machineId) return false;
+    if (payload.expiresAt && Date.parse(payload.expiresAt) < Date.now()) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 const app = express();
 app.use(express.json());
@@ -80,10 +135,47 @@ function getOrCreateSession(sessionId) {
       userLid: null,
       lastConnected: null,
       authDir: path.join(AUTH_BASE_DIR, sessionId),
-      reconnectTimer: null
+      reconnectTimer: null,
+      contacts: new Map()
     };
+    const contactsFile = path.join(SESSIONS[sessionId].authDir, 'contacts-cache.json');
+    if (fs.existsSync(contactsFile)) {
+      try {
+        const list = JSON.parse(fs.readFileSync(contactsFile, 'utf8'));
+        for (const c of list || []) {
+          if (c?.phone) SESSIONS[sessionId].contacts.set(c.phone, c);
+        }
+      } catch {}
+    }
   }
   return SESSIONS[sessionId];
+}
+
+function mergeSessionContacts(session, rawContacts) {
+  if (!session || !Array.isArray(rawContacts) || rawContacts.length === 0) return;
+  let changed = false;
+  for (const c of rawContacts) {
+    const jid = String(c?.id || c?.jid || '');
+    if (!jid || jid.includes('@g.us') || jid.includes('broadcast') || jid.includes('@lid')) continue;
+    const phone = jid.split('@')[0]?.split(':')[0]?.replace(/\D/g, '') || '';
+    if (phone.length < 8) continue;
+    const name = String(c?.name || c?.verifiedName || c?.notify || '').trim();
+    const prev = session.contacts.get(phone);
+    if (!prev || (name && prev.name !== name)) {
+      session.contacts.set(phone, {
+        phone,
+        name: name || prev?.name || `+${phone}`,
+        notify: String(c?.notify || prev?.notify || '').trim() || undefined,
+      });
+      changed = true;
+    }
+  }
+  if (changed) {
+    try {
+      const contactsFile = path.join(session.authDir, 'contacts-cache.json');
+      fs.writeFileSync(contactsFile, JSON.stringify(Array.from(session.contacts.values())), 'utf8');
+    } catch {}
+  }
 }
 
 async function startSession(profileId) {
@@ -130,6 +222,18 @@ async function startSession(profileId) {
     session.sock = sock;
 
     sock.ev.on('creds.update', saveCreds);
+
+    sock.ev.on('contacts.upsert', (contacts) => {
+      mergeSessionContacts(session, contacts);
+    });
+
+    sock.ev.on('contacts.update', (updates) => {
+      mergeSessionContacts(session, updates);
+    });
+
+    sock.ev.on('messaging-history.set', (history) => {
+      if (history?.contacts) mergeSessionContacts(session, history.contacts);
+    });
 
     sock.ev.on('connection.update', async (update) => {
       const { connection, lastDisconnect, qr } = update;
@@ -297,6 +401,13 @@ async function startSession(profileId) {
         }
 
         const pushName = msg.pushName || (isSelfChat ? 'Você' : 'Cliente');
+        if (pushName && remoteJid.includes('@s.whatsapp.net')) {
+          mergeSessionContacts(session, [{ id: remoteJid, notify: pushName }]);
+        }
+        if (!checkGatewayLicense()) {
+          console.warn('[GATEWAY LICENSE LOCKED] Instalação não licenciada — mensagem ignorada até ativação.');
+          continue;
+        }
         console.log(`[GATEWAY INCOMING] Perfil: ${profileId} | De: ${remoteJid} (${pushName}) | Texto: "${text}" | isSelf: ${isSelfChat}`);
 
         // Forward to Next.js webhook
@@ -529,7 +640,23 @@ app.post('/profiles/:profile/reconnect', (req, res) => {
 });
 
 // Dynamic Multi-Tenant Session Management
+app.get('/session/:id/contacts', (req, res) => {
+  const sessionId = req.params.id;
+  const session = SESSIONS[sessionId] || getOrCreateSession(sessionId);
+  const contacts = Array.from(session.contacts.values()).sort((a, b) =>
+    String(a.name || '').localeCompare(String(b.name || ''), 'pt-BR'),
+  );
+  res.json({ ok: true, total: contacts.length, contacts });
+});
+
 app.get('/session/:id/qr', async (req, res) => {
+  if (!checkGatewayLicense()) {
+    return res.status(403).json({
+      status: 'locked',
+      connected: false,
+      error: 'Sistema aguardando chave de ativação neste computador (/ativar).',
+    });
+  }
   const sessionId = req.params.id;
   const session = getOrCreateSession(sessionId);
 
