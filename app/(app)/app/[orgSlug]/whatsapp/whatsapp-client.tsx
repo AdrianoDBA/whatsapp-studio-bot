@@ -60,6 +60,7 @@ export function WhatsAppClient({ orgSlug, initialInstances, agents, canManage }:
     return initial;
   });
   const [isLoading, setIsLoading] = useState(false);
+  const [waitingForQr, setWaitingForQr] = useState(false);
 
   // Add new number form
   const [showAddForm, setShowAddForm] = useState(false);
@@ -135,41 +136,53 @@ export function WhatsAppClient({ orgSlug, initialInstances, agents, canManage }:
     [orgSlug],
   );
 
-  // Auto-poll while an instance is waiting for QR scan
+  // Auto-poll while an instance is waiting for QR generation or scan
   useEffect(() => {
     if (!selectedQrInstance || selectedQrInstance.status === "connected") return;
-    if (!qrMap[selectedQrInstance.id]) return;
+    if (!qrMap[selectedQrInstance.id] && !waitingForQr) return;
 
     let cancelled = false;
     const timer = setInterval(async () => {
       if (cancelled) return;
-      await verificarStatus(selectedQrInstance, false);
-    }, 2800);
+      const done = await verificarStatus(selectedQrInstance, true);
+      if (done) setWaitingForQr(false);
+    }, 2500);
 
     return () => {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [selectedQrInstance, qrMap, verificarStatus]);
+  }, [selectedQrInstance, qrMap, waitingForQr, verificarStatus]);
 
   async function handleGerarQr(inst?: WhatsAppInstance) {
     setIsLoading(true);
     try {
+      const target = inst ?? selectedQrInstance ?? undefined;
+      if (target) setSelectedQrInstanceId(target.id);
       const res = await solicitarQrCodeAction({
         orgSlug,
-        instanceId: inst?.id,
-        sessionKey: inst?.session_key,
+        instanceId: target?.id,
+        sessionKey: target?.session_key,
       });
       if (!res.ok) {
         toast.error(res.error || "Erro ao gerar QR Code.");
       } else if (res.data) {
-        if (inst) {
-          setSelectedQrInstanceId(inst.id);
-          if (res.data.qrCode) {
-            setQrMap((prev) => ({ ...prev, [inst.id]: res.data?.qrCode || "" }));
-          }
+        if (target && res.data.status === "connected") {
+          setWaitingForQr(false);
+          setInstances((prev) =>
+            prev.map((item) =>
+              item.id === target.id ? { ...item, status: "connected", qr_code: null } : item,
+            ),
+          );
+          toast.success("Este WhatsApp já está conectado!");
+        } else if (target && res.data.qrCode) {
+          setWaitingForQr(false);
+          setQrMap((prev) => ({ ...prev, [target.id]: res.data?.qrCode || "" }));
+          toast.success("QR Code pronto! Escaneie com o WhatsApp do aparelho.");
+        } else {
+          setWaitingForQr(true);
+          toast.info("Solicitando novo QR Code ao WhatsApp... Aguarde alguns segundos.");
         }
-        toast.success("QR Code pronto! Escaneie com o WhatsApp do aparelho.");
         router.refresh();
       }
     } catch {

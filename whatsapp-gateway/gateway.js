@@ -9,7 +9,27 @@
  * Each session has strict folder isolation and independent connection states.
  */
 
-const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, downloadMediaMessage } = require('@whiskeysockets/baileys');
+const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, downloadMediaMessage, fetchLatestBaileysVersion, Browsers } = require('@whiskeysockets/baileys');
+
+let cachedWaVersion = null;
+let cachedWaVersionAt = 0;
+async function getLatestWaVersion() {
+  if (cachedWaVersion && Date.now() - cachedWaVersionAt < 6 * 60 * 60 * 1000) {
+    return cachedWaVersion;
+  }
+  try {
+    const res = await fetchLatestBaileysVersion();
+    if (Array.isArray(res?.version) && res.version.length === 3) {
+      cachedWaVersion = res.version;
+      cachedWaVersionAt = Date.now();
+      console.log(`[GATEWAY] Versão WhatsApp Web atualizada: ${cachedWaVersion.join('.')}`);
+      return cachedWaVersion;
+    }
+  } catch (err) {
+    console.warn('[GATEWAY] Não foi possível consultar versão do WhatsApp Web:', err?.message || err);
+  }
+  return cachedWaVersion || undefined;
+}
 const QRCode = require('qrcode');
 const express = require('express');
 const pino = require('pino');
@@ -136,6 +156,7 @@ function getOrCreateSession(sessionId) {
       lastConnected: null,
       authDir: path.join(AUTH_BASE_DIR, sessionId),
       reconnectTimer: null,
+      consecutive405: 0,
       contacts: new Map()
     };
     const contactsFile = path.join(SESSIONS[sessionId].authDir, 'contacts-cache.json');
@@ -200,7 +221,10 @@ async function startSession(profileId) {
   }
 
   try {
-    const { state, saveCreds } = await useMultiFileAuthState(session.authDir);
+    const [{ state, saveCreds }, version] = await Promise.all([
+      useMultiFileAuthState(session.authDir),
+      getLatestWaVersion(),
+    ]);
 
     if (state.creds?.me) {
       session.connectedNumber = state.creds.me.id ? state.creds.me.id.split(':')[0] : session.connectedNumber;
@@ -209,9 +233,10 @@ async function startSession(profileId) {
 
     const sock = makeWASocket({
       auth: state,
+      ...(version ? { version } : {}),
       logger: pino({ level: 'silent' }),
       printQRInTerminal: false,
-      browser: [`StudioBot-${profileId}`, 'Chrome', '120.0.0'],
+      browser: Browsers.macOS('Chrome'),
       defaultQueryTimeoutMs: undefined,
       getMessage: async (key) => {
         if (!key || !key.id) return undefined;
@@ -239,6 +264,7 @@ async function startSession(profileId) {
       const { connection, lastDisconnect, qr } = update;
 
       if (qr) {
+        session.consecutive405 = 0;
         session.status = 'SCAN_QR';
         session.qr = await QRCode.toDataURL(qr, { width: 320, margin: 2 });
         console.log(`[QR_CODE_GERADO] Perfil '${session.apelido}' (${profileId}) pronto para escaneamento.`);
@@ -248,6 +274,12 @@ async function startSession(profileId) {
         const statusCode = (lastDisconnect?.error)?.output?.statusCode;
         const isLoggedOut = statusCode === DisconnectReason.loggedOut;
         const shouldReconnect = !isLoggedOut;
+
+        if (statusCode === 405) {
+          session.consecutive405 = (session.consecutive405 || 0) + 1;
+        } else {
+          session.consecutive405 = 0;
+        }
 
         console.log(`[GATEWAY] Perfil '${profileId}' desconectado (código: ${statusCode}). Reconectar: ${shouldReconnect}`);
         session.status = 'DISCONNECTED';
@@ -270,16 +302,24 @@ async function startSession(profileId) {
           }).catch(() => {});
         } catch (e) {}
 
-        if (isLoggedOut) {
-          console.log(`[GATEWAY] Perfil '${profileId}' deslogado pelo usuário. Limpando credenciais...`);
+        const shouldResetStaleAuth = isLoggedOut || (statusCode === 405 && session.consecutive405 >= 2);
+        if (shouldResetStaleAuth) {
+          console.log(`[GATEWAY] Perfil '${profileId}' limpando credenciais antigas (motivo: ${isLoggedOut ? 'loggedOut' : '405 repetido'})...`);
           try {
-            fs.rmSync(session.authDir, { recursive: true, force: true });
+            if (fs.existsSync(session.authDir)) {
+              for (const entry of fs.readdirSync(session.authDir)) {
+                if (entry === 'contacts-cache.json') continue;
+                fs.rmSync(path.join(session.authDir, entry), { recursive: true, force: true });
+              }
+            }
           } catch (e) {}
+          session.consecutive405 = 0;
           session.reconnectTimer = setTimeout(() => startSession(profileId), 2000);
         } else if (shouldReconnect) {
           session.reconnectTimer = setTimeout(() => startSession(profileId), 3000);
         }
       } else if (connection === 'open') {
+        session.consecutive405 = 0;
         session.status = 'CONNECTED';
         session.qr = null;
         session.connectedNumber = sock.user?.id ? sock.user.id.split(':')[0] : (session.connectedNumber || 'Conectado');
@@ -673,8 +713,8 @@ app.get('/session/:id/qr', async (req, res) => {
     return res.json({ status: 'qr_ready', connected: false, qr: session.qr });
   }
 
-  // Espera até 6 segundos para o QR code ser gerado pelo Baileys
-  for (let i = 0; i < 12; i++) {
+  // Espera até 12 segundos para o QR code ser gerado pelo Baileys
+  for (let i = 0; i < 24; i++) {
     await new Promise((r) => setTimeout(r, 500));
     if (session.qr) {
       return res.json({ status: 'qr_ready', connected: false, qr: session.qr });
