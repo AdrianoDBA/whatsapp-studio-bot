@@ -22,7 +22,18 @@ fi
 # 1b. Exibe status da licença deste computador
 node "$DIR/scripts/verificar-licenca.mjs" || true
 
-# 2. Confere se o Supabase local está ativo
+# 2. Garante Docker Desktop ativo no macOS e inicia Supabase local
+if command -v docker >/dev/null 2>&1 && ! docker info >/dev/null 2>&1; then
+  echo "🐳 Iniciando Docker Desktop..."
+  docker desktop start >/dev/null 2>&1 || open -a Docker 2>/dev/null || true
+  for _i in $(seq 1 30); do
+    if docker info >/dev/null 2>&1; then
+      break
+    fi
+    sleep 2
+  done
+fi
+
 if ! npx supabase status >/dev/null 2>&1; then
   echo "🐘 Iniciando banco de dados e pgvector local (Supabase)..."
   npx supabase start >/dev/null 2>&1 || true
