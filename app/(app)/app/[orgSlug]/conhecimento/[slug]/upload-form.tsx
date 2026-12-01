@@ -1,21 +1,5 @@
 "use client";
 
-/**
- * COMO UM DOCUMENTO ENTRA NA BASE — as duas portas.
- *
- * ┌──────────────────────────────────────────────────────────────────────────┐
- * │ A ABA "COLAR TEXTO" NÃO É ENFEITE.                                       │
- * │ Ela é o plano B de tudo: PDF escaneado (que é foto de página e não tem   │
- * │ texto), PDF com senha, Word, planilha, página da internet. Em todos      │
- * │ esses casos a saída é abrir, copiar e colar aqui — e é por isso que o    │
- * │ PDF nunca vira um bloqueio duro pro aluno.                               │
- * └──────────────────────────────────────────────────────────────────────────┘
- *
- * ⚠️ A LEITURA ACONTECE NA HORA, DENTRO DO ENVIO. Não existe fila pra isso
- * (a ponte da automação não serve arquivo). Por isso a tela avisa que pode
- * demorar alguns segundos e por isso o botão vira "Lendo o arquivo...".
- */
-
 import { zodResolver } from "@hookform/resolvers/zod";
 import { FileUpIcon, TypeIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
@@ -35,7 +19,107 @@ import {
   criarDocumentoDeTextoSchema,
 } from "@/lib/knowledge/schemas";
 
-export function UploadForm({ orgSlug, baseSlug }: { orgSlug: string; baseSlug: string }) {
+export type KnowledgeAgentOption = {
+  id: string;
+  name: string;
+  slug: string;
+};
+
+function AgentScopeField({
+  agents,
+  selectedIds,
+  onChange,
+}: {
+  agents: KnowledgeAgentOption[];
+  selectedIds: string[];
+  onChange: (ids: string[]) => void;
+}) {
+  if (agents.length <= 1) return null;
+
+  const isRestricted = selectedIds.length > 0;
+
+  function toggleAgent(agentId: string) {
+    onChange(
+      selectedIds.includes(agentId)
+        ? selectedIds.filter((id) => id !== agentId)
+        : [...selectedIds, agentId],
+    );
+  }
+
+  return (
+    <div className="space-y-2 rounded-lg border border-border/60 bg-muted/15 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-medium text-xs text-foreground">
+          Quem pode consultar este documento?
+        </span>
+        <div className="flex items-center gap-2 text-xs">
+          <button
+            type="button"
+            onClick={() => onChange([])}
+            className={`rounded-md px-2 py-1 border transition-colors ${
+              !isRestricted
+                ? "border-primary bg-primary/10 text-primary font-medium"
+                : "border-border/60 text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            Todos os agentes (padrão)
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (!isRestricted && agents[0]) {
+                onChange([agents[0].id]);
+              }
+            }}
+            className={`rounded-md px-2 py-1 border transition-colors ${
+              isRestricted
+                ? "border-primary bg-primary/10 text-primary font-medium"
+                : "border-border/60 text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            Apenas setores escolhidos
+          </button>
+        </div>
+      </div>
+
+      {isRestricted && (
+        <div className="flex flex-wrap gap-2 pt-1">
+          {agents.map((ag) => {
+            const checked = selectedIds.includes(ag.id);
+            return (
+              <label
+                key={ag.id}
+                className={`flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs cursor-pointer transition-colors ${
+                  checked
+                    ? "border-primary/60 bg-primary/10 text-foreground"
+                    : "border-border/60 text-muted-foreground"
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={() => toggleAgent(ag.id)}
+                  className="h-3.5 w-3.5 accent-primary"
+                />
+                <span>{ag.name}</span>
+              </label>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function UploadForm({
+  orgSlug,
+  baseSlug,
+  agents = [],
+}: {
+  orgSlug: string;
+  baseSlug: string;
+  agents?: KnowledgeAgentOption[];
+}) {
   return (
     <Card>
       <CardHeader className="border-border/60 border-b bg-card/40 py-3">
@@ -55,10 +139,10 @@ export function UploadForm({ orgSlug, baseSlug }: { orgSlug: string; baseSlug: s
           </TabsList>
 
           <TabsContent value="arquivo" className="pt-4">
-            <FormularioDeArquivo orgSlug={orgSlug} baseSlug={baseSlug} />
+            <FormularioDeArquivo orgSlug={orgSlug} baseSlug={baseSlug} agents={agents} />
           </TabsContent>
           <TabsContent value="texto" className="pt-4">
-            <FormularioDeTexto orgSlug={orgSlug} baseSlug={baseSlug} />
+            <FormularioDeTexto orgSlug={orgSlug} baseSlug={baseSlug} agents={agents} />
           </TabsContent>
         </Tabs>
       </CardContent>
@@ -66,11 +150,15 @@ export function UploadForm({ orgSlug, baseSlug }: { orgSlug: string; baseSlug: s
   );
 }
 
-// ---------------------------------------------------------------------------
-// Enviar arquivo
-// ---------------------------------------------------------------------------
-
-function FormularioDeArquivo({ orgSlug, baseSlug }: { orgSlug: string; baseSlug: string }) {
+function FormularioDeArquivo({
+  orgSlug,
+  baseSlug,
+  agents,
+}: {
+  orgSlug: string;
+  baseSlug: string;
+  agents: KnowledgeAgentOption[];
+}) {
   const router = useRouter();
   const idDoCampo = useId();
   const formRef = useRef<HTMLFormElement>(null);
@@ -78,12 +166,16 @@ function FormularioDeArquivo({ orgSlug, baseSlug }: { orgSlug: string; baseSlug:
   const [enviando, startEnvio] = useTransition();
   const [nomeEscolhido, setNomeEscolhido] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [allowedAgentIds, setAllowedAgentIds] = useState<string[]>([]);
 
   function onSubmit(evento: React.FormEvent<HTMLFormElement>) {
     evento.preventDefault();
     const formulario = evento.currentTarget;
     const dados = new FormData(formulario);
     dados.set("baseSlug", baseSlug);
+    for (const id of allowedAgentIds) {
+      dados.append("allowedAgentIds", id);
+    }
 
     startEnvio(async () => {
       const resultado = await uploadDocumentAction(orgSlug, dados);
@@ -91,9 +183,6 @@ function FormularioDeArquivo({ orgSlug, baseSlug }: { orgSlug: string; baseSlug:
         toast.error(resultado.error);
         return;
       }
-      // ⚠️ `status: "failed"` NÃO é `{ ok: false }`: o documento entrou na
-      // lista e o motivo está gravado na linha dele. Mandar um toast de erro
-      // aqui repetiria a mesma frase que a tabela já mostra.
       if (resultado.data?.status === "failed") {
         toast.warning("O documento entrou, mas a leitura falhou. Veja o motivo na lista abaixo.");
       } else {
@@ -101,6 +190,7 @@ function FormularioDeArquivo({ orgSlug, baseSlug }: { orgSlug: string; baseSlug:
       }
       formRef.current?.reset();
       setNomeEscolhido(null);
+      setAllowedAgentIds([]);
       router.refresh();
     });
   }
@@ -143,8 +233,9 @@ function FormularioDeArquivo({ orgSlug, baseSlug }: { orgSlug: string; baseSlug:
             className="block w-full rounded-lg border border-input bg-transparent p-2 text-sm file:mr-3 file:rounded-md file:border-0 file:bg-secondary file:px-3 file:py-1.5 file:font-medium file:text-secondary-foreground file:text-xs dark:bg-input/30"
           />
           <p className="mt-2 text-muted-foreground text-xs">
-            Arraste e solte aqui ou escolha no computador: <strong>PDF, Word (.docx), .txt, .md ou .csv</strong>, até{" "}
-            {tamanhoMaximoLegivel()}. Indexação 100% local e gratuita.
+            Arraste e solte aqui ou escolha no computador:{" "}
+            <strong>PDF, Word (.docx), .txt, .md ou .csv</strong>, até {tamanhoMaximoLegivel()}.
+            Indexação 100% local e gratuita.
           </p>
         </label>
       </div>
@@ -154,6 +245,12 @@ function FormularioDeArquivo({ orgSlug, baseSlug }: { orgSlug: string; baseSlug:
           Escolhido: <span className="font-medium">{nomeEscolhido}</span>
         </p>
       )}
+
+      <AgentScopeField
+        agents={agents}
+        selectedIds={allowedAgentIds}
+        onChange={setAllowedAgentIds}
+      />
 
       <Button type="submit" disabled={enviando}>
         {enviando ? "Enviando o arquivo..." : "Enviar e indexar"}
@@ -167,13 +264,18 @@ function FormularioDeArquivo({ orgSlug, baseSlug }: { orgSlug: string; baseSlug:
   );
 }
 
-// ---------------------------------------------------------------------------
-// Colar texto
-// ---------------------------------------------------------------------------
-
-function FormularioDeTexto({ orgSlug, baseSlug }: { orgSlug: string; baseSlug: string }) {
+function FormularioDeTexto({
+  orgSlug,
+  baseSlug,
+  agents,
+}: {
+  orgSlug: string;
+  baseSlug: string;
+  agents: KnowledgeAgentOption[];
+}) {
   const router = useRouter();
   const [salvando, startSalvar] = useTransition();
+  const [allowedAgentIds, setAllowedAgentIds] = useState<string[]>([]);
 
   const form = useForm<CriarDocumentoDeTextoInput>({
     resolver: zodResolver(criarDocumentoDeTextoSchema),
@@ -182,7 +284,10 @@ function FormularioDeTexto({ orgSlug, baseSlug }: { orgSlug: string; baseSlug: s
 
   function onSubmit(values: CriarDocumentoDeTextoInput) {
     startSalvar(async () => {
-      const resultado = await createTextDocumentAction(values);
+      const resultado = await createTextDocumentAction({
+        ...values,
+        allowedAgentIds,
+      });
       if (!resultado.ok) {
         toast.error(resultado.error);
         return;
@@ -193,6 +298,7 @@ function FormularioDeTexto({ orgSlug, baseSlug }: { orgSlug: string; baseSlug: s
         toast.success("Texto lido e indexado.");
       }
       form.reset({ orgSlug, baseSlug, title: "", content: "" });
+      setAllowedAgentIds([]);
       router.refresh();
     });
   }
@@ -213,6 +319,11 @@ function FormularioDeTexto({ orgSlug, baseSlug }: { orgSlug: string; baseSlug: s
           label="Texto"
           description={`Cole aqui o conteúdo. Até ${MAX_CHARS_POR_DOCUMENTO / 1000} mil letras.`}
           textareaProps={{ rows: 10, placeholder: "Cole o texto do documento aqui..." }}
+        />
+        <AgentScopeField
+          agents={agents}
+          selectedIds={allowedAgentIds}
+          onChange={setAllowedAgentIds}
         />
         <Button type="submit" disabled={salvando}>
           {salvando ? "Lendo o texto..." : "Guardar e indexar"}

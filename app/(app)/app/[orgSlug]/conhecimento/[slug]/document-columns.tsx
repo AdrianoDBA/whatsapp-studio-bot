@@ -1,28 +1,30 @@
 "use client";
 
 import type { ColumnDef } from "@tanstack/react-table";
-import { ArrowUpRightIcon, DownloadIcon, RefreshCwIcon, Trash2Icon } from "lucide-react";
+import { ArrowUpRightIcon, DownloadIcon, RefreshCwIcon, Trash2Icon, UsersIcon } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useTransition } from "react";
+import { useState, useTransition } from "react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { formatDateTime, formatUsdFromMicros } from "@/lib/format";
 import {
+  atualizarAgentesDocumentoAction,
   deleteDocumentAction,
   retryDocumentAction,
   signedDocumentUrlAction,
 } from "@/lib/knowledge/actions";
 import type { DocumentListItem, DocumentStatus } from "@/lib/knowledge/types";
+import type { KnowledgeAgentOption } from "./upload-form";
 
-/**
- * Depois de 10 minutos parada, a leitura é considerada abandonada — o processo
- * que estava lendo morreu (deploy, reinício, queda) e ninguém vai terminar.
- *
- * O MESMO número está na função `queue_document` do banco, que é quem manda.
- * Aqui ele só decide se o botão fica clicável.
- */
 const MINUTOS_ATE_CONSIDERAR_ABANDONADA = 10;
 
 function leituraAbandonada(documento: DocumentListItem): boolean {
@@ -54,7 +56,10 @@ export function getDocumentColumns(
   orgSlug: string,
   baseSlug: string,
   podeAdministrar: boolean,
+  agents: KnowledgeAgentOption[] = [],
 ): ColumnDef<DocumentListItem>[] {
+  const agentMap = new Map(agents.map((a) => [a.id, a.name]));
+
   const colunas: ColumnDef<DocumentListItem>[] = [
     {
       accessorKey: "title",
@@ -85,8 +90,6 @@ export function getDocumentColumns(
           <Badge variant="outline" className={SITUACAO_ESTILO[row.original.status]}>
             {SITUACAO_LABEL[row.original.status]}
           </Badge>
-          {/* A frase de erro já vem em português do servidor. A tela mostra
-              crua de propósito: é ela que diz o que fazer. */}
           {row.original.errorMessage && (
             <span className="text-balance text-destructive text-xs">
               {row.original.errorMessage}
@@ -94,6 +97,29 @@ export function getDocumentColumns(
           )}
         </div>
       ),
+    },
+    {
+      id: "visibilidade",
+      header: "Visível para",
+      cell: ({ row }) => {
+        const ids = row.original.allowedAgentIds;
+        if (!ids || ids.length === 0) {
+          return (
+            <Badge variant="outline" className="font-normal text-[11px] text-muted-foreground">
+              Todos os agentes
+            </Badge>
+          );
+        }
+        return (
+          <div className="flex flex-wrap gap-1 max-w-[200px]">
+            {ids.map((id) => (
+              <Badge key={id} variant="secondary" className="font-normal text-[10px]">
+                {agentMap.get(id) ?? "Agente"}
+              </Badge>
+            ))}
+          </div>
+        );
+      },
     },
     {
       accessorKey: "chunkCount",
@@ -108,8 +134,6 @@ export function getDocumentColumns(
       accessorKey: "embedCostMicros",
       header: "Custo da leitura",
       cell: ({ row }) => (
-        // `null` vira "preço desconhecido", NUNCA "US$ 0,00": zero é "custou
-        // zero mesmo". Quem escreve isso é `formatUsdFromMicros`.
         <span className="font-mono text-muted-foreground text-xs">
           {formatUsdFromMicros(row.original.embedCostMicros)}
         </span>
@@ -130,29 +154,35 @@ export function getDocumentColumns(
     colunas.push({
       id: "acoes",
       header: "",
-      cell: ({ row }) => <AcoesDoDocumento orgSlug={orgSlug} documento={row.original} />,
+      cell: ({ row }) => (
+        <AcoesDoDocumento
+          orgSlug={orgSlug}
+          baseSlug={baseSlug}
+          documento={row.original}
+          agents={agents}
+        />
+      ),
     });
   }
 
   return colunas;
 }
 
-/**
- * Os três botões de linha: baixar, tentar de novo e apagar.
- *
- * ⚠️ "TENTAR DE NOVO" APAGA OS TRECHOS ANTIGOS antes de reler (é o
- * `queue_document` do banco). Sem isso, reindexar deixaria a versão velha e a
- * nova do mesmo trecho na base, e a busca passaria a devolver as duas.
- */
 function AcoesDoDocumento({
   orgSlug,
+  baseSlug,
   documento,
+  agents,
 }: {
   orgSlug: string;
+  baseSlug: string;
   documento: DocumentListItem;
+  agents: KnowledgeAgentOption[];
 }) {
   const router = useRouter();
   const [ocupado, start] = useTransition();
+  const [scopeOpen, setScopeOpen] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>(documento.allowedAgentIds ?? []);
 
   function baixar() {
     start(async () => {
@@ -197,42 +227,139 @@ function AcoesDoDocumento({
     });
   }
 
+  function salvarEscopo() {
+    start(async () => {
+      const r = await atualizarAgentesDocumentoAction({
+        orgSlug,
+        baseSlug,
+        documentId: documento.id,
+        allowedAgentIds: selectedIds,
+      });
+      if (!r.ok) {
+        toast.error(r.error);
+        return;
+      }
+      toast.success("Visibilidade do documento atualizada!");
+      setScopeOpen(false);
+      router.refresh();
+    });
+  }
+
   return (
-    <div className="flex justify-end gap-1">
-      {documento.temArquivo && (
+    <>
+      <div className="flex justify-end gap-1">
+        {agents.length > 1 && (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={ocupado}
+            onClick={() => {
+              setSelectedIds(documento.allowedAgentIds ?? []);
+              setScopeOpen(true);
+            }}
+            title="Definir quais agentes podem consultar este documento"
+          >
+            <UsersIcon className="h-3.5 w-3.5" />
+          </Button>
+        )}
+        {documento.temArquivo && (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={ocupado}
+            onClick={baixar}
+            title="Baixar o arquivo original"
+          >
+            <DownloadIcon className="h-3.5 w-3.5" />
+          </Button>
+        )}
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={ocupado || (documento.status === "processing" && !leituraAbandonada(documento))}
+          onClick={reler}
+          title={
+            documento.status === "processing" && leituraAbandonada(documento)
+              ? "Essa leitura travou. Clique pra tentar de novo."
+              : "Ler de novo (apaga os trechos antigos)"
+          }
+        >
+          <RefreshCwIcon className="h-3.5 w-3.5" />
+        </Button>
         <Button
           size="sm"
           variant="ghost"
           disabled={ocupado}
-          onClick={baixar}
-          title="Baixar o arquivo original"
+          onClick={apagar}
+          title="Apagar documento"
+          className="text-destructive hover:text-destructive"
         >
-          <DownloadIcon className="h-3.5 w-3.5" />
+          <Trash2Icon className="h-3.5 w-3.5" />
         </Button>
-      )}
-      <Button
-        size="sm"
-        variant="ghost"
-        disabled={ocupado || (documento.status === "processing" && !leituraAbandonada(documento))}
-        onClick={reler}
-        title={
-          documento.status === "processing" && leituraAbandonada(documento)
-            ? "Essa leitura travou. Clique pra tentar de novo."
-            : "Ler de novo (apaga os trechos antigos)"
-        }
-      >
-        <RefreshCwIcon className="h-3.5 w-3.5" />
-      </Button>
-      <Button
-        size="sm"
-        variant="ghost"
-        disabled={ocupado}
-        onClick={apagar}
-        title="Apagar documento"
-        className="text-destructive hover:text-destructive"
-      >
-        <Trash2Icon className="h-3.5 w-3.5" />
-      </Button>
-    </div>
+      </div>
+
+      <Dialog open={scopeOpen} onOpenChange={setScopeOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Quem pode ler este documento?</DialogTitle>
+            <DialogDescription className="truncate">{documento.title}</DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-3 py-2 text-xs">
+            <label className="flex items-center gap-2 rounded-md border p-2.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={selectedIds.length === 0}
+                onChange={() => setSelectedIds([])}
+                className="h-4 w-4 accent-primary"
+              />
+              <div>
+                <p className="font-medium text-foreground">Todos os agentes (padrão)</p>
+                <p className="text-[11px] text-muted-foreground">
+                  Qualquer agente do workspace encontra este material nas buscas.
+                </p>
+              </div>
+            </label>
+
+            <div className="space-y-1.5">
+              <p className="font-medium text-muted-foreground">Ou restrinja aos setores:</p>
+              {agents.map((ag) => {
+                const checked = selectedIds.includes(ag.id);
+                return (
+                  <label
+                    key={ag.id}
+                    className="flex items-center gap-2 rounded-md border border-border/70 p-2 cursor-pointer"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() =>
+                        setSelectedIds((prev) =>
+                          prev.includes(ag.id)
+                            ? prev.filter((id) => id !== ag.id)
+                            : [...prev, ag.id],
+                        )
+                      }
+                      className="h-3.5 w-3.5 accent-primary"
+                    />
+                    <span className="font-medium text-foreground">{ag.name}</span>
+                    <span className="font-mono text-[11px] text-muted-foreground">@{ag.slug}</span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => setScopeOpen(false)}>
+              Cancelar
+            </Button>
+            <Button type="button" size="sm" disabled={ocupado} onClick={salvarEscopo}>
+              {ocupado ? "Salvando..." : "Salvar"}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }

@@ -3,6 +3,7 @@
  */
 import { logError } from "@/lib/logger";
 import { createClient } from "@/lib/supabase/server";
+import type { InstanceTeamMember, InstanceTeamRole } from "./routing";
 import type { WhatsAppInstance } from "./types";
 
 const GATEWAY_URL = process.env.WHATSAPP_GATEWAY_URL || "http://127.0.0.1:5006";
@@ -81,4 +82,48 @@ export async function listWhatsAppInstances(orgId: string): Promise<WhatsAppInst
 export async function getWhatsAppInstance(orgId: string): Promise<WhatsAppInstance | null> {
   const instances = await listWhatsAppInstances(orgId);
   return instances[0] ?? null;
+}
+
+export async function listInstanceTeams(orgId: string): Promise<InstanceTeamMember[]> {
+  const supabase = await createClient();
+  const [{ data: bindings, error: bindErr }, { data: agents, error: agErr }] = await Promise.all([
+    supabase
+      .from("whatsapp_instance_agents")
+      .select("*")
+      .eq("organization_id", orgId)
+      .order("priority", { ascending: true }),
+    supabase.from("agents").select("*").eq("organization_id", orgId),
+  ]);
+
+  if (bindErr || agErr) {
+    logError("whatsapp.listInstanceTeams", bindErr ?? agErr);
+    return [];
+  }
+
+  const agentMap = new Map((agents ?? []).map((a) => [a.id, a]));
+  const result: InstanceTeamMember[] = [];
+
+  for (const row of bindings ?? []) {
+    const ag = agentMap.get(row.agent_id);
+    if (!ag) continue;
+    result.push({
+      id: row.id,
+      instanceId: row.instance_id,
+      agentId: row.agent_id,
+      agentSlug: ag.slug,
+      agentName: ag.name,
+      agentDescription: ag.description ?? null,
+      role: (row.role === "entry" ? "entry" : "specialist") as InstanceTeamRole,
+      routingHint: row.routing_hint ?? ag.routing_hint ?? null,
+      keywords: Array.isArray(row.keywords) ? row.keywords : [],
+      contactCategories: Array.isArray(row.contact_categories) ? row.contact_categories : [],
+      priority: row.priority,
+      isEnabled: row.is_enabled,
+      status: ag.status,
+      signatureEnabled: Boolean(ag.signature_enabled),
+      signatureLabel: ag.signature_label ?? null,
+    });
+  }
+
+  return result;
 }

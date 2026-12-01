@@ -9,6 +9,7 @@ import { requireOrgRole } from "@/lib/auth/guards";
 import { systemPool } from "@/lib/automation/pg";
 import { logError } from "@/lib/logger";
 import { createClient } from "@/lib/supabase/server";
+import type { TablesUpdate } from "@/types/supabase";
 import {
   alternarStatusAgenteSchema,
   atualizarAgenteConfigSchema,
@@ -70,6 +71,9 @@ export async function criarAgenteAction(
         slug: finalSlug,
         name: parsed.data.name,
         description: parsed.data.description?.trim() || null,
+        routing_hint: parsed.data.routingHint?.trim() || null,
+        signature_enabled: parsed.data.signatureEnabled,
+        signature_label: parsed.data.signatureLabel?.trim() || null,
         system_prompt: parsed.data.systemPrompt,
         model: DEFAULT_MODEL_ID,
         temperature: 0.4,
@@ -86,6 +90,49 @@ export async function criarAgenteAction(
     if (error || !created) {
       logError("agents.criarAgente", error);
       return { ok: false, error: "Não foi possível criar o agente neste workspace." };
+    }
+
+    if (parsed.data.instanceBinding?.instanceId) {
+      const pool = systemPool();
+      const binding = parsed.data.instanceBinding;
+      if (binding.role === "entry") {
+        await pool.query(
+          `UPDATE public.whatsapp_instance_agents
+           SET role = 'specialist', updated_at = now()
+           WHERE instance_id = $1 AND organization_id = $2 AND role = 'entry'`,
+          [binding.instanceId, org.id],
+        );
+        await pool.query(
+          `UPDATE public.whatsapp_instances
+           SET agent_id = $1, updated_at = now()
+           WHERE id = $2 AND organization_id = $3`,
+          [created.id, binding.instanceId, org.id],
+        );
+      }
+
+      await pool.query(
+        `INSERT INTO public.whatsapp_instance_agents (
+           organization_id, instance_id, agent_id, role, routing_hint, keywords, contact_categories, priority, is_enabled
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, true)
+         ON CONFLICT (instance_id, agent_id) DO UPDATE SET
+           role = EXCLUDED.role,
+           routing_hint = EXCLUDED.routing_hint,
+           keywords = EXCLUDED.keywords,
+           contact_categories = EXCLUDED.contact_categories,
+           is_enabled = true,
+           updated_at = now()`,
+        [
+          org.id,
+          binding.instanceId,
+          created.id,
+          binding.role,
+          parsed.data.routingHint?.trim() || parsed.data.description?.trim() || null,
+          binding.keywords,
+          binding.contactCategories,
+          binding.role === "entry" ? 0 : 100,
+        ],
+      );
     }
 
     revalidatePath(`/app/${parsed.data.orgSlug}/agentes`);
@@ -117,15 +164,27 @@ export async function atualizarAgenteConfigAction(
     const supabase = await createClient();
     const tools = sanitizeTools(parsed.data.tools);
 
+    const updatePayload: TablesUpdate<"agents"> = {
+      name: parsed.data.name,
+      description: parsed.data.description?.trim() || null,
+      system_prompt: parsed.data.systemPrompt,
+      tools,
+      updated_at: new Date().toISOString(),
+    };
+
+    if (parsed.data.routingHint !== undefined) {
+      updatePayload.routing_hint = parsed.data.routingHint.trim() || null;
+    }
+    if (parsed.data.signatureEnabled !== undefined) {
+      updatePayload.signature_enabled = parsed.data.signatureEnabled;
+    }
+    if (parsed.data.signatureLabel !== undefined) {
+      updatePayload.signature_label = parsed.data.signatureLabel.trim() || null;
+    }
+
     const { data: updated, error } = await supabase
       .from("agents")
-      .update({
-        name: parsed.data.name,
-        description: parsed.data.description?.trim() || null,
-        system_prompt: parsed.data.systemPrompt,
-        tools,
-        updated_at: new Date().toISOString(),
-      })
+      .update(updatePayload)
       .eq("id", parsed.data.agentId)
       .eq("organization_id", org.id)
       .select("slug")
@@ -176,14 +235,45 @@ export async function alternarStatusAgenteAction(
       return { ok: false, error: "Agente não encontrado." };
     }
 
-    await pool.query(
-      `UPDATE public.whatsapp_instances
-       SET bot_enabled = $1,
-           updated_at = now()
-       WHERE organization_id = $2
-         AND (agent_id = $3 OR (agent_id IS NULL AND $4 = 'atendimento'))`,
-      [parsed.data.active, org.id, parsed.data.agentId, updatedSlug],
+    const affectedInstances = await pool.query<{ id: string }>(
+      `SELECT DISTINCT wi.id
+       FROM public.whatsapp_instances wi
+       LEFT JOIN public.whatsapp_instance_agents wia
+         ON wia.instance_id = wi.id AND wia.agent_id = $2
+       WHERE wi.organization_id = $1
+         AND (wi.agent_id = $2 OR wia.agent_id = $2 OR (wi.agent_id IS NULL AND $3 = 'atendimento'))`,
+      [org.id, parsed.data.agentId, updatedSlug],
     );
+
+    for (const inst of affectedInstances.rows) {
+      if (parsed.data.active) {
+        await pool.query(
+          `UPDATE public.whatsapp_instances SET bot_enabled = true, updated_at = now()
+           WHERE id = $1 AND organization_id = $2`,
+          [inst.id, org.id],
+        );
+      } else {
+        // Keep the number ON if another active, enabled agent remains on its team.
+        const remainingRes = await pool.query<{ cnt: string }>(
+          `SELECT count(*)::text AS cnt
+           FROM public.whatsapp_instance_agents wia
+           JOIN public.agents a ON a.id = wia.agent_id
+           WHERE wia.instance_id = $1
+             AND wia.is_enabled = true
+             AND a.status = 'active'
+             AND a.id <> $2`,
+          [inst.id, parsed.data.agentId],
+        );
+        const remaining = Number(remainingRes.rows[0]?.cnt ?? "0");
+        if (remaining === 0) {
+          await pool.query(
+            `UPDATE public.whatsapp_instances SET bot_enabled = false, updated_at = now()
+             WHERE id = $1 AND organization_id = $2`,
+            [inst.id, org.id],
+          );
+        }
+      }
+    }
 
     revalidatePath(`/app/${parsed.data.orgSlug}/agentes`);
     revalidatePath(`/app/${parsed.data.orgSlug}/whatsapp`);

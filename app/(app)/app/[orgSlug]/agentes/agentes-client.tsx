@@ -8,6 +8,7 @@ import {
   PlayIcon,
   PlusIcon,
   Settings2Icon,
+  SignatureIcon,
   SmartphoneIcon,
   SparklesIcon,
   Trash2Icon,
@@ -36,14 +37,16 @@ import {
   excluirAgenteAction,
 } from "@/lib/agents/crud-actions";
 import { AGENT_PRESETS, type AgentPresetId } from "@/lib/agents/crud-schema";
-import type { ToolCatalogEntry } from "@/lib/agents/tools";
 import type { Agent } from "@/lib/agents/queries";
+import type { ToolCatalogEntry } from "@/lib/agents/tools";
+import { parseKeywordsCsv } from "@/lib/whatsapp/routing";
 
 type LinkedNumber = {
   id: string;
   label: string;
   phoneNumber: string | null;
   status: string;
+  role: "entry" | "specialist";
 };
 
 type AgentCardItem = Agent & {
@@ -52,14 +55,27 @@ type AgentCardItem = Agent & {
   linkedNumbers: LinkedNumber[];
 };
 
+type InstanceOption = {
+  id: string;
+  label: string;
+  phoneNumber: string | null;
+};
+
 type Props = {
   orgSlug: string;
   agents: AgentCardItem[];
+  instances: InstanceOption[];
   toolCatalog: ToolCatalogEntry[];
   podeAdministrar: boolean;
 };
 
-export function AgentesClient({ orgSlug, agents: initialAgents, toolCatalog, podeAdministrar }: Props) {
+export function AgentesClient({
+  orgSlug,
+  agents: initialAgents,
+  instances,
+  toolCatalog,
+  podeAdministrar,
+}: Props) {
   const router = useRouter();
   const [agents, setAgents] = useState(initialAgents);
   const [isPending, startTransition] = useTransition();
@@ -70,8 +86,16 @@ export function AgentesClient({ orgSlug, agents: initialAgents, toolCatalog, pod
   const firstPreset = AGENT_PRESETS.find((p) => p.id === "vendas") ?? AGENT_PRESETS[0];
   const [newName, setNewName] = useState(firstPreset?.defaultName ?? "Consultor Comercial");
   const [newDescription, setNewDescription] = useState(firstPreset?.description ?? "");
+  const [newRoutingHint, setNewRoutingHint] = useState(firstPreset?.routingHint ?? "");
   const [newPrompt, setNewPrompt] = useState(firstPreset?.systemPrompt ?? "");
   const [selectedTools, setSelectedTools] = useState<string[]>(firstPreset?.defaultTools ?? []);
+
+  // Optional immediate WhatsApp team link
+  const [bindInstanceId, setBindInstanceId] = useState<string>(instances[0]?.id ?? "");
+  const [bindRole, setBindRole] = useState<"specialist" | "entry">("specialist");
+  const [bindKeywordsRaw, setBindKeywordsRaw] = useState("");
+  const [signatureEnabled, setSignatureEnabled] = useState(true);
+  const [signatureLabel, setSignatureLabel] = useState("Consultor • Comercial");
 
   function applyPreset(id: AgentPresetId) {
     const preset = AGENT_PRESETS.find((p) => p.id === id);
@@ -79,8 +103,11 @@ export function AgentesClient({ orgSlug, agents: initialAgents, toolCatalog, pod
     setPresetId(id);
     setNewName(preset.defaultName);
     setNewDescription(preset.description);
+    setNewRoutingHint(preset.routingHint);
     setNewPrompt(preset.systemPrompt);
     setSelectedTools([...preset.defaultTools]);
+    setBindRole(id === "secretaria" ? "entry" : "specialist");
+    setSignatureLabel(`${preset.defaultName} • ${preset.badge}`);
   }
 
   function toggleTool(toolId: string) {
@@ -97,15 +124,30 @@ export function AgentesClient({ orgSlug, agents: initialAgents, toolCatalog, pod
         presetId,
         name: newName,
         description: newDescription,
+        routingHint: newRoutingHint,
+        signatureEnabled,
+        signatureLabel: signatureEnabled ? signatureLabel.trim() || newName : undefined,
         systemPrompt: newPrompt,
         tools: selectedTools,
+        instanceBinding: bindInstanceId
+          ? {
+              instanceId: bindInstanceId,
+              role: bindRole,
+              keywords: parseKeywordsCsv(bindKeywordsRaw),
+              contactCategories: [],
+            }
+          : undefined,
       });
       if (!res.ok) {
         toast.error(res.error || "Não foi possível criar o agente.");
         return;
       }
       if (!res.data) return;
-      toast.success(`Agente "${newName}" criado! Você já pode atribuí-lo a um número ou conversa.`);
+      toast.success(
+        bindInstanceId
+          ? `Agente "${newName}" criado e conectado à equipe do WhatsApp!`
+          : `Agente "${newName}" criado!`,
+      );
       setModalOpen(false);
       router.refresh();
       router.push(`/app/${orgSlug}/agentes/${res.data.slug}`);
@@ -125,7 +167,9 @@ export function AgentesClient({ orgSlug, agents: initialAgents, toolCatalog, pod
         return;
       }
       setAgents((prev) =>
-        prev.map((a) => (a.id === agent.id ? { ...a, status: nextActive ? "active" : "draft" } : a)),
+        prev.map((a) =>
+          a.id === agent.id ? { ...a, status: nextActive ? "active" : "draft" } : a,
+        ),
       );
       toast.success(nextActive ? `${agent.name} ativado!` : `${agent.name} pausado.`);
       router.refresh();
@@ -148,12 +192,12 @@ export function AgentesClient({ orgSlug, agents: initialAgents, toolCatalog, pod
 
   return (
     <div className="space-y-6">
-      {/* Header simplificado */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="space-y-1">
           <h1 className="font-semibold text-2xl tracking-tight">Sua Equipe de Agentes</h1>
           <p className="text-muted-foreground text-sm">
-            Crie especialistas para atendimento, vendas, suporte ou financeiro. Todos podem compartilhar o mesmo WhatsApp ou usar números dedicados.
+            Crie especialistas para atendimento, vendas, suporte ou financeiro. Todos compartilham o
+            mesmo número de WhatsApp com transferência instantânea na mesma resposta.
           </p>
         </div>
 
@@ -165,7 +209,6 @@ export function AgentesClient({ orgSlug, agents: initialAgents, toolCatalog, pod
         )}
       </div>
 
-      {/* Grid de Cards Limpos */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
         {agents.map((agent) => {
           const isActive = agent.status === "active";
@@ -205,9 +248,9 @@ export function AgentesClient({ orgSlug, agents: initialAgents, toolCatalog, pod
                   </Badge>
                 </div>
 
-                {agent.description ? (
+                {agent.routing_hint || agent.description ? (
                   <CardDescription className="text-xs line-clamp-2">
-                    {agent.description}
+                    {agent.routing_hint || agent.description}
                   </CardDescription>
                 ) : (
                   <CardDescription className="text-xs italic">
@@ -226,13 +269,20 @@ export function AgentesClient({ orgSlug, agents: initialAgents, toolCatalog, pod
                     <WrenchIcon className="h-3 w-3 text-muted-foreground" />
                     {agent.tools.length} {agent.tools.length === 1 ? "ferramenta" : "ferramentas"}
                   </Badge>
+                  {agent.signature_enabled && (
+                    <Badge variant="outline" className="font-normal gap-1">
+                      <SignatureIcon className="h-3 w-3 text-primary" />
+                      {agent.signature_label || agent.name}
+                    </Badge>
+                  )}
                   {agent.linkedNumbers.map((num) => (
                     <Badge
-                      key={num.id}
+                      key={`${num.id}-${num.role}`}
                       variant="outline"
                       className="font-normal gap-1 border-emerald-500/30 bg-emerald-500/5 text-emerald-700 dark:text-emerald-300"
                     >
                       <SmartphoneIcon className="h-3 w-3" />
+                      {num.role === "entry" ? "Recepção" : "Especialista"} ·{" "}
                       {num.phoneNumber || num.label}
                     </Badge>
                   ))}
@@ -301,14 +351,14 @@ export function AgentesClient({ orgSlug, agents: initialAgents, toolCatalog, pod
         })}
       </div>
 
-      {/* Dica simples sobre como trabalhar em equipe */}
       <Card className="border-border/60 bg-muted/20">
         <CardContent className="flex flex-wrap items-center justify-between gap-3 p-4 text-xs text-muted-foreground">
           <div className="flex items-center gap-2">
             <CheckCircle2Icon className="h-4 w-4 text-emerald-500 shrink-0" />
             <span>
-              <strong>Dica:</strong> todos os agentes usam a <strong>Agenda &amp; Registros</strong> unificada e podem transferir conversas entre si usando a ferramenta{" "}
-              <code className="text-foreground">transferir-agente</code> — ou atender números exclusivos em <strong>WhatsApp</strong>.
+              <strong>Modo Hub-and-Spoke:</strong> defina quem é a <strong>Recepção</strong> e quais{" "}
+              <strong>Especialistas</strong> atendem no mesmo número usando palavras-chave ou
+              transferência instantânea no mapa da equipe em <strong>WhatsApp</strong>.
             </span>
           </div>
           <Button
@@ -318,23 +368,22 @@ export function AgentesClient({ orgSlug, agents: initialAgents, toolCatalog, pod
             variant="outline"
             className="h-7 text-xs shrink-0"
           >
-            Gerenciar Números WhatsApp
+            Mapa da Equipe no WhatsApp
           </Button>
         </CardContent>
       </Card>
 
-      {/* Modal "+ Novo Agente" */}
       <Dialog open={modalOpen} onOpenChange={setModalOpen}>
         <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Criar Novo Agente</DialogTitle>
             <DialogDescription>
-              Escolha um modelo pronto ou comece do zero. Já vem configurado no Gemini Gratuito.
+              Escolha a especialidade, conecte direto ao seu número de WhatsApp e ative assinatura
+              opcional. Já vem no Gemini Gratuito.
             </DialogDescription>
           </DialogHeader>
 
           <form onSubmit={handleCreateAgent} className="space-y-5 pt-2">
-            {/* Presets */}
             <div className="space-y-2">
               <Label className="text-xs">1. Escolha a especialidade</Label>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
@@ -370,7 +419,7 @@ export function AgentesClient({ orgSlug, agents: initialAgents, toolCatalog, pod
                   id="agent-name"
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
-                  placeholder="Ex: Consultor Comercial"
+                  placeholder="Ex: Lucas (Financeiro)"
                   required
                 />
               </div>
@@ -388,8 +437,89 @@ export function AgentesClient({ orgSlug, agents: initialAgents, toolCatalog, pod
             </div>
 
             <div className="space-y-1.5">
+              <Label htmlFor="agent-routing-hint" className="text-xs">
+                3. Quando acionar este agente? (Ajuda a Recepção a transferir certo)
+              </Label>
+              <Input
+                id="agent-routing-hint"
+                value={newRoutingHint}
+                onChange={(e) => setNewRoutingHint(e.target.value)}
+                placeholder="Ex: Boletos, Pix, segunda via de fatura e notas fiscais"
+              />
+            </div>
+
+            {/* Direct WhatsApp Binding + Optional Signature */}
+            <div className="grid grid-cols-1 gap-3 rounded-lg border border-border/70 bg-muted/15 p-3 sm:grid-cols-2">
+              <div className="space-y-2">
+                <Label className="text-xs">4. Número do WhatsApp (Opcional)</Label>
+                <select
+                  value={bindInstanceId}
+                  onChange={(e) => setBindInstanceId(e.target.value)}
+                  className="flex h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs"
+                >
+                  <option value="">Não vincular a nenhum número agora</option>
+                  {instances.map((inst) => (
+                    <option key={inst.id} value={inst.id}>
+                      {inst.label} {inst.phoneNumber ? `(${inst.phoneNumber})` : ""}
+                    </option>
+                  ))}
+                </select>
+                {bindInstanceId && (
+                  <div className="space-y-1.5">
+                    <select
+                      value={bindRole}
+                      onChange={(e) =>
+                        setBindRole(e.target.value === "entry" ? "entry" : "specialist")
+                      }
+                      className="flex h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs"
+                    >
+                      <option value="specialist">Especialista na equipe deste número</option>
+                      <option value="entry">Agente de Entrada (Recepção principal)</option>
+                    </select>
+                    {bindRole === "specialist" && (
+                      <Input
+                        value={bindKeywordsRaw}
+                        onChange={(e) => setBindKeywordsRaw(e.target.value)}
+                        placeholder="Palavras-chave diretas: boleto, pix, orçamento"
+                        className="h-8 text-xs"
+                      />
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-2">
+                <Label className="text-xs">Assinatura nas respostas do WhatsApp</Label>
+                <label className="flex items-center gap-2 text-xs cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={signatureEnabled}
+                    onChange={(e) => setSignatureEnabled(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-primary"
+                  />
+                  <span>Mostrar nome/setor no topo da mensagem</span>
+                </label>
+                {signatureEnabled && (
+                  <>
+                    <Input
+                      value={signatureLabel}
+                      onChange={(e) => setSignatureLabel(e.target.value)}
+                      placeholder="Ex: Lucas • Financeiro"
+                      className="h-8 text-xs"
+                    />
+                    <p className="rounded border border-border/60 bg-background px-2.5 py-1.5 text-[11px] text-muted-foreground">
+                      <strong className="text-foreground">*{signatureLabel || newName}*</strong>
+                      <br />
+                      Olá! Já vou resolver isso para você agora mesmo.
+                    </p>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
               <Label htmlFor="agent-prompt" className="text-xs">
-                3. Como este agente deve agir? (Instruções)
+                5. Como este agente deve agir? (Instruções)
               </Label>
               <Textarea
                 id="agent-prompt"
@@ -402,7 +532,7 @@ export function AgentesClient({ orgSlug, agents: initialAgents, toolCatalog, pod
             </div>
 
             <div className="space-y-2">
-              <Label className="text-xs">4. Capacidades e Ferramentas Habilitadas</Label>
+              <Label className="text-xs">6. Capacidades e Ferramentas Habilitadas</Label>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {toolCatalog.map((tool) => {
                   const checked = selectedTools.includes(tool.id);

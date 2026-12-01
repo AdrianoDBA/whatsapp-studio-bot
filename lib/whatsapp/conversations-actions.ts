@@ -10,6 +10,7 @@ import { createClient } from "@/lib/supabase/server";
 import {
   alternarPausaContatoSchema,
   atualizarLeadCrmSchema,
+  devolverParaRecepcaoSchema,
   enviarMensagemManualSchema,
   resolverTransbordoSchema,
   trocarAgenteConversaSchema,
@@ -205,6 +206,7 @@ export async function trocarAgenteConversaAction(
       .from("whatsapp_conversations")
       .update({
         active_agent_id: parsed.data.agentId,
+        active_agent_assigned_at: parsed.data.agentId ? new Date().toISOString() : null,
         updated_at: new Date().toISOString(),
       })
       .eq("id", parsed.data.conversationId)
@@ -220,5 +222,75 @@ export async function trocarAgenteConversaAction(
   } catch (err) {
     logError("whatsapp.trocarAgenteConversaAction", err);
     return { ok: false, error: "Erro ao trocar o agente da conversa." };
+  }
+}
+
+export async function devolverParaRecepcaoAction(
+  input: z.infer<typeof devolverParaRecepcaoSchema>,
+): Promise<ActionResult<{ entryAgentId: string | null; entryAgentName: string }>> {
+  try {
+    const parsed = devolverParaRecepcaoSchema.safeParse(input);
+    if (!parsed.success) {
+      return { ok: false, error: parsed.error.issues[0]?.message ?? "Dados inválidos." };
+    }
+
+    const { org } = await requireOrgMember({ orgSlug: parsed.data.orgSlug });
+    const pool = systemPool();
+
+    const convRes = await pool.query<{ instance_id: string | null }>(
+      `SELECT instance_id FROM public.whatsapp_conversations WHERE id = $1 AND organization_id = $2 LIMIT 1`,
+      [parsed.data.conversationId, org.id],
+    );
+    if (!convRes.rows[0]) {
+      return { ok: false, error: "Conversa não encontrada neste workspace." };
+    }
+
+    const instanceId = convRes.rows[0].instance_id;
+    let entryAgent: { id: string; name: string } | null = null;
+
+    if (instanceId) {
+      const entryRes = await pool.query<{ id: string; name: string }>(
+        `SELECT a.id, a.name
+         FROM public.whatsapp_instance_agents wia
+         JOIN public.agents a ON a.id = wia.agent_id
+         WHERE wia.instance_id = $1 AND wia.organization_id = $2 AND wia.role = 'entry' AND a.status = 'active'
+         LIMIT 1`,
+        [instanceId, org.id],
+      );
+      entryAgent = entryRes.rows[0] ?? null;
+    }
+
+    if (!entryAgent) {
+      const fallbackRes = await pool.query<{ id: string; name: string }>(
+        `SELECT id, name FROM public.agents
+         WHERE organization_id = $1 AND status = 'active'
+         ORDER BY (slug = 'atendimento') DESC, created_at ASC
+         LIMIT 1`,
+        [org.id],
+      );
+      entryAgent = fallbackRes.rows[0] ?? null;
+    }
+
+    await pool.query(
+      `UPDATE public.whatsapp_conversations
+       SET active_agent_id = $1,
+           active_agent_assigned_at = now(),
+           handoff_summary = NULL,
+           updated_at = now()
+       WHERE id = $2 AND organization_id = $3`,
+      [entryAgent?.id ?? null, parsed.data.conversationId, org.id],
+    );
+
+    revalidatePath(`/app/${parsed.data.orgSlug}/conversas`);
+    return {
+      ok: true,
+      data: {
+        entryAgentId: entryAgent?.id ?? null,
+        entryAgentName: entryAgent?.name ?? "Recepção",
+      },
+    };
+  } catch (err) {
+    logError("whatsapp.devolverParaRecepcaoAction", err);
+    return { ok: false, error: "Não foi possível devolver a conversa para a recepção." };
   }
 }

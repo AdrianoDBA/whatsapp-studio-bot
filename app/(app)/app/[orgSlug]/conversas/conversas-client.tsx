@@ -17,6 +17,7 @@ import {
   SaveIcon,
   SearchIcon,
   SendIcon,
+  Undo2Icon,
   UserCheckIcon,
   UserIcon,
 } from "lucide-react";
@@ -27,6 +28,7 @@ import { Input } from "@/components/ui/input";
 import {
   alternarPausaContatoAction,
   atualizarLeadCrmAction,
+  devolverParaRecepcaoAction,
   enviarMensagemManualAction,
   resolverTransbordoAction,
   trocarAgenteConversaAction,
@@ -61,7 +63,9 @@ const LEAD_STAGE_STYLE: Record<LeadStage, string> = {
 
 function playHandoffAlertSound() {
   try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
     const ctx = new AudioCtx();
     const osc = ctx.createOscillator();
@@ -122,9 +126,7 @@ export function ConversasClient({
   const [conversations, setConversations] = useState(initialConversations);
   const [messages, setMessages] = useState(initialMessages);
   const [contacts, setContacts] = useState(initialContacts);
-  const [selectedId, setSelectedId] = useState<string | null>(
-    initialConversations[0]?.id ?? null,
-  );
+  const [selectedId, setSelectedId] = useState<string | null>(initialConversations[0]?.id ?? null);
   const [filter, setFilter] = useState<"all" | "handoff" | "paused">("all");
   const [stageFilter, setStageFilter] = useState<LeadStage | "all">("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -190,7 +192,11 @@ export function ConversasClient({
   const filteredConversations = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return conversations.filter((c) => {
-      if (filter === "handoff" && c.handoff_status !== "requested" && c.handoff_status !== "in_progress") {
+      if (
+        filter === "handoff" &&
+        c.handoff_status !== "requested" &&
+        c.handoff_status !== "in_progress"
+      ) {
         return false;
       }
       if (filter === "paused" && !c.bot_paused) {
@@ -200,7 +206,8 @@ export function ConversasClient({
         return false;
       }
       if (q) {
-        const hay = `${c.contact_name ?? ""} ${c.contact_phone} ${c.last_message_preview ?? ""} ${c.lead_notes ?? ""}`.toLowerCase();
+        const hay =
+          `${c.contact_name ?? ""} ${c.contact_phone} ${c.last_message_preview ?? ""} ${c.lead_notes ?? ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -268,9 +275,7 @@ export function ConversasClient({
       }
       setConversations((prev) =>
         prev.map((c) =>
-          c.id === conv.id
-            ? { ...c, handoff_status: "resolved", bot_paused: !reativarBot }
-            : c,
+          c.id === conv.id ? { ...c, handoff_status: "resolved", bot_paused: !reativarBot } : c,
         ),
       );
       toast.success("Transbordo marcado como resolvido!");
@@ -292,9 +297,7 @@ export function ConversasClient({
       }
       setConversations((prev) =>
         prev.map((c) =>
-          c.id === conv.id
-            ? { ...c, lead_stage: nextStage, lead_notes: notes.trim() || null }
-            : c,
+          c.id === conv.id ? { ...c, lead_stage: nextStage, lead_notes: notes.trim() || null } : c,
         ),
       );
       toast.success("Funil e anotações do lead atualizados!");
@@ -318,6 +321,24 @@ export function ConversasClient({
       );
       const agentName = agents.find((a) => a.id === nextAgentId)?.name ?? "Padrão";
       toast.success(`Conversa atribuída ao agente "${agentName}".`);
+    });
+  }
+
+  function handleReturnToReception(conv: Conversation) {
+    startTransition(async () => {
+      const res = await devolverParaRecepcaoAction({
+        orgSlug,
+        conversationId: conv.id,
+      });
+      if (!res.ok) {
+        toast.error(res.error || "Não foi possível devolver para a recepção.");
+        return;
+      }
+      const nextId = res.data?.entryAgentId ?? null;
+      setConversations((prev) =>
+        prev.map((c) => (c.id === conv.id ? { ...c, active_agent_id: nextId } : c)),
+      );
+      toast.success(`Conversa devolvida para ${res.data?.entryAgentName ?? "Recepção"}.`);
     });
   }
 
@@ -367,7 +388,15 @@ export function ConversasClient({
   }
 
   function handleExportCsv() {
-    const header = ["Nome", "Telefone", "Estágio", "Bot Pausado", "Transbordo", "Última Mensagem", "Anotações"];
+    const header = [
+      "Nome",
+      "Telefone",
+      "Estágio",
+      "Bot Pausado",
+      "Transbordo",
+      "Última Mensagem",
+      "Anotações",
+    ];
     const rows = filteredConversations.map((c) => [
       escapeCsvCell(c.contact_name || c.contact_phone),
       escapeCsvCell(`+${c.contact_phone}`),
@@ -414,6 +443,8 @@ export function ConversasClient({
           content: textToSend,
           provider_msg_id: null,
           agent_run_id: null,
+          agent_id: null,
+          agent_name: null,
           created_at: new Date().toISOString(),
         },
       ]);
@@ -455,7 +486,8 @@ export function ConversasClient({
           </div>
           <h1 className="font-semibold text-3xl tracking-tight">Conversas, Transbordo &amp; CRM</h1>
           <p className="text-muted-foreground text-sm">
-            Atendimento em tempo real, transcrição automática de áudio/imagem, funil de leads e controle humano.
+            Atendimento em tempo real, transcrição automática de áudio/imagem, funil de leads e
+            controle humano.
           </p>
         </div>
 
@@ -467,7 +499,11 @@ export function ConversasClient({
             className="text-xs gap-1.5"
             title="Alternar alerta sonoro quando um cliente pedir atendente humano"
           >
-            {soundEnabled ? <BellIcon className="h-3.5 w-3.5" /> : <BellOffIcon className="h-3.5 w-3.5" />}
+            {soundEnabled ? (
+              <BellIcon className="h-3.5 w-3.5" />
+            ) : (
+              <BellOffIcon className="h-3.5 w-3.5" />
+            )}
             {soundEnabled ? "Som ativo" : "Mudo"}
           </Button>
           <Button
@@ -555,7 +591,9 @@ export function ConversasClient({
           {/* Lista de contatos */}
           <Card className="lg:col-span-4 overflow-hidden">
             <CardHeader className="border-b border-border/60 bg-muted/20 py-3">
-              <CardTitle className="label-mono text-[11px]">Contatos ({filteredConversations.length})</CardTitle>
+              <CardTitle className="label-mono text-[11px]">
+                Contatos ({filteredConversations.length})
+              </CardTitle>
             </CardHeader>
             <CardContent className="p-0 max-h-[620px] overflow-y-auto divide-y divide-border/50">
               {filteredConversations.map((conv) => {
@@ -579,16 +617,20 @@ export function ConversasClient({
                         <p className="font-mono text-[11px] text-muted-foreground">
                           +{conv.contact_phone}
                         </p>
-                        {matchedContact && (matchedContact.category === "familiar" || matchedContact.category === "amigo" || matchedContact.bot_mode === "silencioso") && (
-                          <p className="mt-0.5 text-[10px] font-medium text-rose-600 dark:text-rose-400 truncate">
-                            {matchedContact.bot_mode === "silencioso"
-                              ? "🔇 Silencioso"
-                              : `${CONTACT_CATEGORY_LABELS[(matchedContact.category as ContactCategory) || "outro"]}${matchedContact.relationship_label ? ` (${matchedContact.relationship_label})` : ""}`}
-                          </p>
-                        )}
+                        {matchedContact &&
+                          (matchedContact.category === "familiar" ||
+                            matchedContact.category === "amigo" ||
+                            matchedContact.bot_mode === "silencioso") && (
+                            <p className="mt-0.5 text-[10px] font-medium text-rose-600 dark:text-rose-400 truncate">
+                              {matchedContact.bot_mode === "silencioso"
+                                ? "🔇 Silencioso"
+                                : `${CONTACT_CATEGORY_LABELS[(matchedContact.category as ContactCategory) || "outro"]}${matchedContact.relationship_label ? ` (${matchedContact.relationship_label})` : ""}`}
+                            </p>
+                          )}
                         {conv.active_agent_id && (
                           <p className="mt-0.5 text-[10px] text-primary/90 truncate">
-                            Agente: {agents.find((a) => a.id === conv.active_agent_id)?.name ?? "IA"}
+                            Agente:{" "}
+                            {agents.find((a) => a.id === conv.active_agent_id)?.name ?? "IA"}
                           </p>
                         )}
                       </div>
@@ -605,7 +647,10 @@ export function ConversasClient({
                           </Badge>
                         )}
                         {conv.bot_paused && (
-                          <Badge variant="outline" className="border-amber-500/40 text-amber-500 text-[10px]">
+                          <Badge
+                            variant="outline"
+                            className="border-amber-500/40 text-amber-500 text-[10px]"
+                          >
                             Pausado
                           </Badge>
                         )}
@@ -693,6 +738,20 @@ export function ConversasClient({
                           </option>
                         ))}
                     </select>
+                    {activeConversation.active_agent_id && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={isPending}
+                        onClick={() => handleReturnToReception(activeConversation)}
+                        title="Devolver esta conversa para o agente de recepção do número"
+                        className="h-7 px-2 text-[11px] gap-1 text-muted-foreground hover:text-foreground"
+                      >
+                        <Undo2Icon className="h-3 w-3" />
+                        Recepção
+                      </Button>
+                    )}
                     <span className="text-[11px] font-medium text-muted-foreground">Relação:</span>
                     <select
                       value={(() => {
@@ -758,7 +817,8 @@ export function ConversasClient({
                 {activeConversation.bot_paused && (
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-700 dark:text-amber-300">
                     <span>
-                      <strong>IA pausada neste contato:</strong> a secretária não responderá novas mensagens até você reativar.
+                      <strong>IA pausada neste contato:</strong> a secretária não responderá novas
+                      mensagens até você reativar.
                     </span>
                     <Button
                       size="sm"
@@ -807,7 +867,8 @@ export function ConversasClient({
                                   </>
                                 ) : (
                                   <>
-                                    <BotIcon className="h-3 w-3 text-primary" /> Secretária IA
+                                    <BotIcon className="h-3 w-3 text-primary" />{" "}
+                                    {msg.agent_name || "Secretária IA"}
                                   </>
                                 )}
                               </span>
@@ -846,7 +907,12 @@ export function ConversasClient({
                       disabled={isPending}
                       className="flex-1 text-xs"
                     />
-                    <Button type="submit" size="sm" disabled={isPending || !replyText.trim()} className="gap-1.5">
+                    <Button
+                      type="submit"
+                      size="sm"
+                      disabled={isPending || !replyText.trim()}
+                      className="gap-1.5"
+                    >
                       <SendIcon className="h-3.5 w-3.5" />
                       Enviar
                     </Button>

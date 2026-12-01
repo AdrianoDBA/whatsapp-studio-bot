@@ -138,7 +138,7 @@ export async function getKnowledgeBaseBySlug(
 
 /** Só as colunas que a tabela de documentos precisa — nunca o `content`. */
 const COLUNAS_DO_DOCUMENTO =
-  "id, title, status, source_kind, mime_type, byte_size, chunk_count, char_count, embed_tokens, embed_cost_micros, error_message, created_at, processed_at, updated_at, storage_path";
+  "id, title, status, source_kind, mime_type, byte_size, chunk_count, char_count, embed_tokens, embed_cost_micros, error_message, created_at, processed_at, updated_at, storage_path, allowed_agent_ids";
 
 function paraItem(linha: {
   id: string;
@@ -156,6 +156,7 @@ function paraItem(linha: {
   processed_at: string | null;
   updated_at: string;
   storage_path: string | null;
+  allowed_agent_ids: string[] | null;
 }): DocumentListItem {
   return {
     id: linha.id,
@@ -173,6 +174,7 @@ function paraItem(linha: {
     processedAt: linha.processed_at,
     updatedAt: linha.updated_at,
     temArquivo: Boolean(linha.storage_path),
+    allowedAgentIds: linha.allowed_agent_ids ?? null,
   };
 }
 
@@ -280,10 +282,8 @@ export async function getEmbeddingReadiness(
     };
   }
 
-  const externosProntos = EMBEDDING_PROVIDERS.filter(
-    (p) => p !== "local" && comChave.includes(p),
-  );
-  const prontos: typeof EMBEDDING_PROVIDERS[number][] = ["local", ...externosProntos];
+  const externosProntos = EMBEDDING_PROVIDERS.filter((p) => p !== "local" && comChave.includes(p));
+  const prontos: (typeof EMBEDDING_PROVIDERS)[number][] = ["local", ...externosProntos];
   const semEmbedding = PROVEDORES_SEM_EMBEDDING.filter((p) => comChave.includes(p));
 
   return {

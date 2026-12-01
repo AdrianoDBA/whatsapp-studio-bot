@@ -51,11 +51,20 @@ export const criarDocumentoDeTextoSchema = z.object({
       `Esse texto é grande demais (o limite é ${MAX_CHARS_POR_DOCUMENTO / 1000} mil letras). ` +
         "Divida em partes e cole uma de cada vez.",
     ),
+  allowedAgentIds: z.array(uuid).optional(),
 });
 export type CriarDocumentoDeTextoInput = z.infer<typeof criarDocumentoDeTextoSchema>;
 
 export const acaoEmDocumentoSchema = z.object({ orgSlug, documentId: uuid });
 export type AcaoEmDocumentoInput = z.infer<typeof acaoEmDocumentoSchema>;
+
+export const atualizarAgentesDocumentoSchema = z.object({
+  orgSlug,
+  baseSlug,
+  documentId: uuid,
+  allowedAgentIds: z.array(uuid),
+});
+export type AtualizarAgentesDocumentoInput = z.infer<typeof atualizarAgentesDocumentoSchema>;
 
 // ---------------------------------------------------------------------------
 // Busca

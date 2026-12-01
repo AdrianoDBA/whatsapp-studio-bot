@@ -94,6 +94,7 @@ export async function searchKnowledgeBase(params: {
   query: string;
   limit?: number;
   minSimilarity?: number;
+  agentId?: string | null;
 }): Promise<KnowledgeSearchResult> {
   const pergunta = typeof params.query === "string" ? params.query.trim() : "";
   if (pergunta.length < 2) {
@@ -191,6 +192,7 @@ export async function searchKnowledgeBase(params: {
       _embedding: vetor,
       _limite: limitarLimite(params.limit),
       _min_similarity: limitarSimilaridade(params.minSimilarity),
+      _agent_id: params.agentId ?? undefined,
     }),
     "knowledge.searchKnowledgeBase.match",
     "Não deu pra procurar nos documentos agora. Tente de novo.",
@@ -236,6 +238,7 @@ export async function searchKnowledgeBase(params: {
 export function createOrgScopedKnowledge(
   supabase: SupabaseClient<Database>,
   organizationId: string,
+  agentId?: string | null,
 ): OrgScopedKnowledge {
   // A mesma trava do `createOrgScopedDb`: id torto vira erro AGORA, e não uma
   // consulta esquisita mais tarde.
@@ -273,6 +276,7 @@ export function createOrgScopedKnowledge(
         query: p.query,
         limit: p.limit,
         minSimilarity: p.minSimilarity,
+        agentId: agentId ?? null,
       });
     },
   };

@@ -422,6 +422,17 @@ export async function criarInstanciaWhatsAppAction({
       return { ok: false, error: "Não foi possível adicionar este número ao workspace." };
     }
 
+    if (agentId) {
+      await systemPool().query(
+        `INSERT INTO public.whatsapp_instance_agents (
+           organization_id, instance_id, agent_id, role, routing_hint, priority, is_enabled
+         )
+         VALUES ($1, $2, $3, 'entry', 'Recepção inicial e triagem do número', 0, true)
+         ON CONFLICT (instance_id, agent_id) DO NOTHING`,
+        [org.id, data.id, agentId],
+      );
+    }
+
     revalidatePath(`/app/${orgSlug}/whatsapp`);
     revalidatePath(`/app/${orgSlug}/dashboard`);
     return { ok: true, data: { id: data.id, sessionKey: data.session_key } };
@@ -456,6 +467,27 @@ export async function vincularAgenteInstanciaAction({
     if (error) {
       logError("whatsapp.vincularAgenteInstancia", error);
       return { ok: false, error: "Não foi possível vincular o agente a este número." };
+    }
+
+    const pool = systemPool();
+    if (agentId) {
+      await pool.query(
+        `UPDATE public.whatsapp_instance_agents
+         SET role = 'specialist', updated_at = now()
+         WHERE instance_id = $1 AND organization_id = $2 AND role = 'entry' AND agent_id <> $3`,
+        [instanceId, org.id, agentId],
+      );
+      await pool.query(
+        `INSERT INTO public.whatsapp_instance_agents (
+           organization_id, instance_id, agent_id, role, routing_hint, priority, is_enabled
+         )
+         VALUES ($1, $2, $3, 'entry', 'Recepção inicial e triagem do número', 0, true)
+         ON CONFLICT (instance_id, agent_id) DO UPDATE SET
+           role = 'entry',
+           is_enabled = true,
+           updated_at = now()`,
+        [org.id, instanceId, agentId],
+      );
     }
 
     revalidatePath(`/app/${orgSlug}/whatsapp`);

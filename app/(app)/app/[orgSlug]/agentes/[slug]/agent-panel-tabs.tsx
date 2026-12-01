@@ -1,6 +1,6 @@
 "use client";
 
-import { CpuIcon, SaveIcon, SparklesIcon, WrenchIcon } from "lucide-react";
+import { CpuIcon, SaveIcon, SignatureIcon, SparklesIcon, WrenchIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { toast } from "sonner";
@@ -49,6 +49,9 @@ export function AgentPanelTabs({
 
   const [name, setName] = useState(agent.name);
   const [description, setDescription] = useState(agent.description ?? "");
+  const [routingHint, setRoutingHint] = useState(agent.routing_hint ?? "");
+  const [signatureEnabled, setSignatureEnabled] = useState(Boolean(agent.signature_enabled));
+  const [signatureLabel, setSignatureLabel] = useState(agent.signature_label ?? agent.name);
   const [systemPrompt, setSystemPrompt] = useState(agent.system_prompt);
   const [selectedTools, setSelectedTools] = useState<string[]>(agent.tools ?? []);
 
@@ -67,6 +70,9 @@ export function AgentPanelTabs({
         agentId: agent.id,
         name: name.trim() || agent.name,
         description,
+        routingHint,
+        signatureEnabled,
+        signatureLabel: signatureLabel.trim() || undefined,
         systemPrompt: systemPrompt.trim() || agent.system_prompt,
         tools: selectedTools,
       });
@@ -113,7 +119,8 @@ export function AgentPanelTabs({
             <CardHeader>
               <CardTitle className="text-lg">Instruções do Especialista</CardTitle>
               <CardDescription>
-                Defina como este agente responde, o que ele coleta dos clientes e quando deve agendar ou salvar registros.
+                Defina como este agente responde, o que ele coleta dos clientes e quando deve
+                agendar ou salvar registros.
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -170,6 +177,83 @@ export function AgentPanelTabs({
             </CardContent>
           </Card>
         )}
+
+        {/* Roteamento & Identidade visual no WhatsApp (vale para Secretária e Especialistas) */}
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2">
+              <SignatureIcon className="h-4 w-4 text-primary" />
+              Roteamento &amp; Assinatura no WhatsApp
+            </CardTitle>
+            <CardDescription>
+              Ajude outros agentes a saber quando transferir para este agente e escolha se ele
+              assina as respostas no WhatsApp.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="routing-hint-input" className="text-xs">
+                Quando acionar este agente
+              </Label>
+              <Input
+                id="routing-hint-input"
+                value={routingHint}
+                onChange={(e) => setRoutingHint(e.target.value)}
+                disabled={!podeEditar || isPending}
+                placeholder="Ex: Boletos, Pix, segunda via de fatura e emissão de recibo"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 items-start">
+              <div className="space-y-2">
+                <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={signatureEnabled}
+                    disabled={!podeEditar || isPending}
+                    onChange={(e) => setSignatureEnabled(e.target.checked)}
+                    className="h-4 w-4 accent-primary"
+                  />
+                  <span>Assinar mensagens enviadas no WhatsApp</span>
+                </label>
+                {signatureEnabled && (
+                  <Input
+                    value={signatureLabel}
+                    onChange={(e) => setSignatureLabel(e.target.value)}
+                    disabled={!podeEditar || isPending}
+                    placeholder="Ex: Lucas • Financeiro"
+                    className="text-xs"
+                  />
+                )}
+              </div>
+
+              {signatureEnabled && (
+                <div className="rounded-lg border border-border/70 bg-muted/20 p-3 text-xs space-y-1">
+                  <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                    Prévia no WhatsApp do cliente
+                  </p>
+                  <p className="font-semibold text-foreground">*{signatureLabel.trim() || name}*</p>
+                  <p className="text-muted-foreground">
+                    Olá! Recebi seu pedido aqui no setor e já estou verificando para você.
+                  </p>
+                </div>
+              )}
+            </div>
+
+            {podeEditar && (
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => handleSaveConfig()}
+                disabled={isPending}
+                className="gap-1.5"
+              >
+                <SaveIcon className="h-3.5 w-3.5" />
+                {isPending ? "Salvando..." : "Salvar Roteamento e Assinatura"}
+              </Button>
+            )}
+          </CardContent>
+        </Card>
       </TabsContent>
 
       {/* Aba 2: Seleção de Ferramentas */}
@@ -179,11 +263,17 @@ export function AgentPanelTabs({
             <div>
               <CardTitle className="text-lg">Ferramentas &amp; Ações Disponíveis</CardTitle>
               <CardDescription>
-                Marque quais ações este agente pode executar sozinho (consultar agenda, gravar fichas, transferir atendimento, etc.).
+                Marque quais ações este agente pode executar sozinho (consultar agenda, gravar
+                fichas, transferir ou devolver atendimento).
               </CardDescription>
             </div>
             {podeEditar && (
-              <Button size="sm" onClick={() => handleSaveConfig()} disabled={isPending} className="gap-1.5">
+              <Button
+                size="sm"
+                onClick={() => handleSaveConfig()}
+                disabled={isPending}
+                className="gap-1.5"
+              >
                 <SaveIcon className="h-3.5 w-3.5" />
                 {isPending ? "Salvando..." : "Salvar Ferramentas"}
               </Button>

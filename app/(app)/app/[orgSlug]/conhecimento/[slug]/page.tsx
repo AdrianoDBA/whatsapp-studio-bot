@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { getEmbeddingModelEntry } from "@/lib/ai/embeddings";
+import { listAgents } from "@/lib/agents/queries";
 import { requireOrgMember } from "@/lib/auth/guards";
 import { formatDateTime } from "@/lib/format";
 import { getKnowledgeBaseBySlug, listDocuments } from "@/lib/knowledge/queries";
@@ -31,7 +32,11 @@ export default async function BaseDeConhecimentoPage({ params }: Props) {
   const base = await getKnowledgeBaseBySlug(supabase, org.id, slug);
   if (!base) notFound();
 
-  const documentos = await listDocuments(supabase, org.id, base.id);
+  const [documentos, allAgents] = await Promise.all([
+    listDocuments(supabase, org.id, base.id),
+    listAgents(org.id),
+  ]);
+  const agentOptions = allAgents.map((a) => ({ id: a.id, name: a.name, slug: a.slug }));
   const podeAdministrar = role === "owner" || role === "admin";
   const comoLe = getEmbeddingModelEntry(base.embedding_model);
   const prontos = documentos.filter((d) => d.status === "ready").length;
@@ -83,7 +88,9 @@ export default async function BaseDeConhecimentoPage({ params }: Props) {
           declarada como ativa, tudo volta a funcionar sem precisar subir nada de novo.
         </p>
       ) : (
-        podeAdministrar && <UploadForm orgSlug={orgSlug} baseSlug={base.slug} />
+        podeAdministrar && (
+          <UploadForm orgSlug={orgSlug} baseSlug={base.slug} agents={agentOptions} />
+        )
       )}
 
       <DocumentsTable
@@ -91,6 +98,7 @@ export default async function BaseDeConhecimentoPage({ params }: Props) {
         baseSlug={base.slug}
         documentos={documentos}
         podeAdministrar={podeAdministrar}
+        agents={agentOptions}
       />
 
       {/* Numa base aposentada a busca SEMPRE devolveria "nenhuma base ativa" —
@@ -100,13 +108,12 @@ export default async function BaseDeConhecimentoPage({ params }: Props) {
       <p className="text-muted-foreground text-xs">
         Nome e descrição vêm do arquivo que declara esta base (
         <code className="font-mono">lib/knowledge/blueprint.ts</code> +{" "}
-        <code className="font-mono">lib/seed/registro.ts</code>); a
-        mudança chega no próximo deploy (ou rode <code className="font-mono">npm run semear</code>{" "}
-        agora, sem esperar). O apelido (<code className="font-mono">/{base.slug}</code>) e o jeito
-        de ler os documentos são congelados assim que a base nasce: pra trocar de modelo, crie outra
-        e suba os arquivos de novo. Pra tirar esta base de circulação sem perder o que já foi
-        indexado, peça pra declarar <code className="font-mono text-xs">status: "archived"</code>{" "}
-        nela.
+        <code className="font-mono">lib/seed/registro.ts</code>); a mudança chega no próximo deploy
+        (ou rode <code className="font-mono">npm run semear</code> agora, sem esperar). O apelido (
+        <code className="font-mono">/{base.slug}</code>) e o jeito de ler os documentos são
+        congelados assim que a base nasce: pra trocar de modelo, crie outra e suba os arquivos de
+        novo. Pra tirar esta base de circulação sem perder o que já foi indexado, peça pra declarar{" "}
+        <code className="font-mono text-xs">status: "archived"</code> nela.
       </p>
     </div>
   );

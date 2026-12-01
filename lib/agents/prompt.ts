@@ -38,6 +38,12 @@ function dataPorExtenso(now: Date): string {
   }).format(now);
 }
 
+export type TeamPromptProtocol = {
+  hasColleagues?: boolean;
+  isHandoffReceiver?: boolean;
+  canReturnToReception?: boolean;
+};
+
 export function buildSystemPrompt(params: {
   agent: Pick<AgentRecord, "name" | "system_prompt">;
   organizationName: string;
@@ -47,6 +53,7 @@ export function buildSystemPrompt(params: {
    * rodapé sai exatamente como sempre foi.
    */
   modo?: ModoDeExecucao;
+  teamProtocol?: TeamPromptProtocol;
   now?: Date;
 }): string {
   const { agent, organizationName, toolLabels } = params;
@@ -74,6 +81,31 @@ export function buildSystemPrompt(params: {
       "são de quem administra o app.",
     "Responda em português do Brasil, de forma direta e sem enrolação.",
   ];
+
+  if (params.teamProtocol?.hasColleagues) {
+    rodape.push(
+      "PROTOCOLO DE EQUIPE NO WHATSAPP: se a solicitação do cliente pertencer claramente à " +
+        "especialidade de um colega em `equipe_agentes_disponiveis`, acione `transferir-agente` " +
+        "imediatamente com um `resumo_contexto` objetivo. Quando você transferir, o sistema " +
+        "coloca o especialista para responder ao cliente no mesmo instante — portanto NÃO invente " +
+        "resposta do assunto do colega nem peça para o cliente enviar outra mensagem.",
+    );
+  }
+
+  if (params.teamProtocol?.isHandoffReceiver) {
+    rodape.push(
+      "ATENDIMENTO TRANSFERIDO: você acabou de assumir esta conversa após um colega fazer a " +
+        "triagem (leia `handoff_origem` e `resumo_transferencia`). Cumprimente de forma breve e " +
+        "já responda diretamente ao pedido do cliente sem fazê-lo repetir o que acabou de dizer.",
+    );
+  }
+
+  if (params.teamProtocol?.canReturnToReception) {
+    rodape.push(
+      "Quando você concluir totalmente o seu assunto específico e o cliente não tiver outra " +
+        "pendência com você, acione `devolver-recepcao` para a recepção retomar futuros atendimentos.",
+    );
+  }
 
   if (params.modo === "ensaio") {
     // A frase vai PRONTA, no lugar de um "avise que é ensaio" genérico: pedido

@@ -20,6 +20,7 @@ import { buscarNaBase } from "./buscar-na-base";
 import { calcularOrcamento } from "./calcular-orcamento";
 import { consultarDisponibilidade } from "./consultar-disponibilidade";
 import { consultarRegistros } from "./consultar-registros";
+import { devolverRecepcao } from "./devolver-recepcao";
 import { mandarEmail } from "./mandar-email";
 import { reservarHorario } from "./reservar-horario";
 import { salvarRegistro } from "./salvar-registro";
@@ -37,6 +38,7 @@ export const TOOL_REGISTRY: readonly RegisteredTool[] = [
   salvarRegistro,
   consultarRegistros,
   transferirAgente,
+  devolverRecepcao,
   solicitarHumano,
   mandarEmail,
 ];

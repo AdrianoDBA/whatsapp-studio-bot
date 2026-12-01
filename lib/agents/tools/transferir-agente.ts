@@ -26,7 +26,7 @@ export const transferirAgente = defineTool({
   id: "transferir-agente",
   label: "Transferir para Outro Agente",
   description:
-    "Transfere uma conversa ativa no WhatsApp para outro agente especialista da equipe do workspace (ex: de Secretária para Vendas, Suporte ou Financeiro), mantendo o mesmo número.",
+    "Transfere uma conversa ativa no WhatsApp para outro agente especialista da equipe deste número (ex: de Secretária para Vendas, Suporte ou Financeiro), mantendo o mesmo número e já assumindo na mesma resposta.",
   inputSchema,
   execute: async (input, ctx) => {
     const { data: activeAgents, error: agentsErr } = await ctx.db
@@ -38,21 +38,6 @@ export const transferirAgente = defineTool({
       return falhaDeFerramenta("Não consegui consultar a lista de agentes da equipe.");
     }
 
-    const targetSlug = input.agente_slug.trim().toLowerCase();
-    const targetAgent = activeAgents.find((a) => a.slug.toLowerCase() === targetSlug);
-
-    if (!targetAgent) {
-      const slugsDisponiveis = activeAgents
-        .filter((a) => a.slug !== ctx.agentSlug)
-        .map((a) => `${a.slug} (${a.name})`)
-        .join(", ");
-      return falhaDeFerramenta(
-        slugsDisponiveis
-          ? `Agente "${input.agente_slug}" não encontrado ou pausado. Agentes ativos disponíveis: ${slugsDisponiveis}.`
-          : "Não há outros agentes ativos neste workspace para transferir.",
-      );
-    }
-
     const phoneDigits = input.telefone_contato.replace(/\D/g, "") || input.telefone_contato.trim();
     const { data: convs, error: convErr } = await ctx.db
       .from("whatsapp_conversations")
@@ -60,13 +45,50 @@ export const transferirAgente = defineTool({
       .eq("contact_phone", phoneDigits)
       .limit(1);
 
-    if (convErr || !convs?.[0]) {
+    const conv = !convErr ? (convs?.[0] ?? null) : null;
+
+    let eligibleAgents = activeAgents;
+    if (conv?.instance_id) {
+      const { data: teamBindings } = await ctx.db
+        .from("whatsapp_instance_agents")
+        .select()
+        .eq("instance_id", conv.instance_id)
+        .eq("is_enabled", true);
+
+      if (teamBindings && teamBindings.length > 0) {
+        const teamAgentIds = new Set(teamBindings.map((b) => b.agent_id));
+        const scoped = activeAgents.filter((a) => teamAgentIds.has(a.id));
+        if (scoped.length > 0) {
+          eligibleAgents = scoped;
+        }
+      }
+    }
+
+    const targetSlug = input.agente_slug.trim().toLowerCase();
+    const targetAgent = eligibleAgents.find((a) => a.slug.toLowerCase() === targetSlug);
+
+    if (!targetAgent) {
+      const slugsDisponiveis = eligibleAgents
+        .filter((a) => a.slug !== ctx.agentSlug)
+        .map((a) => `${a.slug} (${a.name})`)
+        .join(", ");
+      return falhaDeFerramenta(
+        slugsDisponiveis
+          ? `Agente "${input.agente_slug}" não encontrado ou fora da equipe ativa deste número. Agentes disponíveis: ${slugsDisponiveis}.`
+          : "Não há outros agentes ativos na equipe deste número para transferir.",
+      );
+    }
+
+    if (!conv) {
       return falhaDeFerramenta(
         `Conversa com telefone "${phoneDigits}" não encontrada na Inbox do WhatsApp.`,
       );
     }
 
-    const conv = convs[0];
+    const resumoClean = input.resumo_contexto?.trim()
+      ? `${input.motivo.trim()} — ${input.resumo_contexto.trim()}`
+      : input.motivo.trim();
+
     const timestamp = new Date().toLocaleString("pt-BR");
     const handoffLine = `[Transferência ${timestamp}: ${ctx.agentSlug} → ${targetAgent.slug}] Motivo: ${input.motivo.trim()}${
       input.resumo_contexto?.trim() ? ` | Resumo: ${input.resumo_contexto.trim()}` : ""
@@ -77,6 +99,8 @@ export const transferirAgente = defineTool({
       .from("whatsapp_conversations")
       .update({
         active_agent_id: targetAgent.id,
+        active_agent_assigned_at: new Date().toISOString(),
+        handoff_summary: resumoClean.slice(0, 600),
         lead_notes: updatedNotes.slice(0, 2000),
         updated_at: new Date().toISOString(),
       })
@@ -93,7 +117,7 @@ export const transferirAgente = defineTool({
       title: `Transferência para ${targetAgent.name}`,
       contact_name: conv.contact_name,
       contact_phone: conv.contact_phone,
-      summary: `${input.motivo.trim()}${input.resumo_contexto ? ` — ${input.resumo_contexto.trim()}` : ""}`,
+      summary: resumoClean.slice(0, 500),
       data: {
         origem_slug: ctx.agentSlug,
         destino_slug: targetAgent.slug,
@@ -102,10 +126,14 @@ export const transferirAgente = defineTool({
     });
 
     return {
+      transferred: true,
       sucesso: true,
+      agente_destino_id: targetAgent.id,
       agente_destino: targetAgent.name,
       agente_slug: targetAgent.slug,
-      mensagem: `Conversa transferida com sucesso para ${targetAgent.name} (@${targetAgent.slug}). As próximas mensagens do cliente serão atendidas por esse agente.`,
+      motivo: input.motivo.trim(),
+      resumo_contexto: resumoClean,
+      mensagem: `Conversa transferida com sucesso para ${targetAgent.name} (@${targetAgent.slug}).`,
     };
   },
 });

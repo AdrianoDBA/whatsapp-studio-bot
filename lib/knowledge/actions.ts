@@ -31,6 +31,7 @@
 import { revalidatePath } from "next/cache";
 import type { ActionResult } from "@/lib/action-result";
 import { requireOrgMember, requireOrgRole } from "@/lib/auth/guards";
+import { systemPool } from "@/lib/automation/pg";
 import { logError } from "@/lib/logger";
 import { createClient } from "@/lib/supabase/server";
 import { processarDocumento } from "./ingest";
@@ -39,6 +40,8 @@ import { getKnowledgeBaseBySlug } from "./queries";
 import {
   type AcaoEmDocumentoInput,
   acaoEmDocumentoSchema,
+  type AtualizarAgentesDocumentoInput,
+  atualizarAgentesDocumentoSchema,
   type BuscarNaBaseInput,
   buscarNaBaseSchema,
   type CriarDocumentoDeTextoInput,
@@ -177,6 +180,10 @@ export async function uploadDocumentAction(
   });
   if (!enviado.ok) return { ok: false, error: enviado.error };
 
+  const rawAllowedIds = formData
+    .getAll("allowedAgentIds")
+    .filter((v): v is string => typeof v === "string" && /^[0-9a-f-]{36}$/i.test(v));
+
   // 5. A linha, com o caminho junto.
   const { error } = await supabase.from("documents").insert({
     id: documentId,
@@ -189,6 +196,7 @@ export async function uploadDocumentAction(
     mime_type: cheirado.mime,
     byte_size: cheirado.bytes.length,
     status: "pending",
+    allowed_agent_ids: rawAllowedIds.length > 0 ? Array.from(new Set(rawAllowedIds)) : null,
   });
 
   if (error) {
@@ -298,6 +306,7 @@ export async function createTextDocumentAction(
     };
   }
 
+  const allowedIds = (parsed.data.allowedAgentIds ?? []).filter(Boolean);
   const documentId = crypto.randomUUID();
   const { error } = await supabase.from("documents").insert({
     id: documentId,
@@ -313,6 +322,7 @@ export async function createTextDocumentAction(
     byte_size: new TextEncoder().encode(parsed.data.content).length,
     mime_type: "text/plain",
     status: "pending",
+    allowed_agent_ids: allowedIds.length > 0 ? Array.from(new Set(allowedIds)) : null,
   });
 
   if (error) {
@@ -505,6 +515,40 @@ export async function signedDocumentUrlAction(
     return { ok: false, error: "Não deu pra preparar o download agora. Tente de novo." };
   }
   return { ok: true, data: { url } };
+}
+
+/** Atualiza quais agentes podem consultar este documento (`null` = todos). */
+export async function atualizarAgentesDocumentoAction(
+  input: AtualizarAgentesDocumentoInput,
+): Promise<ActionResult> {
+  const parsed = atualizarAgentesDocumentoSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: primeiroErro(parsed.error.issues) };
+
+  const { org } = await requireOrgRole({
+    orgSlug: parsed.data.orgSlug,
+    roles: ["owner", "admin"],
+  });
+
+  const cleanIds = Array.from(new Set(parsed.data.allowedAgentIds));
+  const pool = systemPool();
+
+  try {
+    const res = await pool.query(
+      `UPDATE public.documents
+       SET allowed_agent_ids = $1::uuid[],
+           updated_at = now()
+       WHERE id = $2 AND organization_id = $3`,
+      [cleanIds.length > 0 ? cleanIds : null, parsed.data.documentId, org.id],
+    );
+    if (res.rowCount === 0) {
+      return { ok: false, error: "Documento não encontrado neste workspace." };
+    }
+    revalidatePath(`/app/${parsed.data.orgSlug}/conhecimento/${parsed.data.baseSlug}`);
+    return { ok: true };
+  } catch (err) {
+    logError("knowledge.atualizarAgentesDocumentoAction", err);
+    return { ok: false, error: "Não foi possível atualizar os agentes deste documento." };
+  }
 }
 
 // =============================================================================

@@ -610,7 +610,7 @@ export async function prepareAgentRun(
     db: createOrgScopedDb(supabase, organization.id),
     // A base de conhecimento deste workspace (onda 5). Presa do mesmo jeito
     // que o `ctx.db`: a ferramenta não tem por onde pedir a base de outro.
-    knowledge: createOrgScopedKnowledge(supabase, organization.id),
+    knowledge: createOrgScopedKnowledge(supabase, organization.id, agent.id),
     modo,
     // A ÚNICA porta pra agir (onda 7). Presa a este workspace e a esta
     // execução do mesmo jeito que `db`/`knowledge`: quem grava o passo de
@@ -630,6 +630,17 @@ export async function prepareAgentRun(
   // ("Buscar na base de conhecimento"), não os ids técnicos.
   const rotulos = conjunto.enabledIds.map((id) => getTool(id)?.label ?? id);
 
+  const rawData =
+    entrada.data.data && typeof entrada.data.data === "object"
+      ? (entrada.data.data as Record<string, unknown>)
+      : null;
+  const hasColleagues =
+    Array.isArray(rawData?.equipe_agentes_disponiveis) &&
+    rawData.equipe_agentes_disponiveis.length > 0 &&
+    conjunto.enabledIds.includes("transferir-agente");
+  const isHandoffReceiver = Boolean(rawData?.handoff_origem);
+  const canReturnToReception = conjunto.enabledIds.includes("devolver-recepcao");
+
   const system = buildSystemPrompt({
     agent,
     organizationName: organization.name,
@@ -640,6 +651,10 @@ export async function prepareAgentRun(
     // devolve e escreve "Enviei o email" mesmo assim. Isto aqui só reduz a
     // frequência da mentira; não é ela que segura a promessa.
     modo,
+    teamProtocol:
+      hasColleagues || isHandoffReceiver || canReturnToReception
+        ? { hasColleagues, isHandoffReceiver, canReturnToReception }
+        : undefined,
   });
 
   const messages =

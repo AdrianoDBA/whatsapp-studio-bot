@@ -34,3 +34,8 @@ export const trocarAgenteConversaSchema = z.object({
   conversationId: z.string().uuid(),
   agentId: z.string().uuid().nullable(),
 });
+
+export const devolverParaRecepcaoSchema = z.object({
+  orgSlug: z.string().min(1),
+  conversationId: z.string().uuid(),
+});

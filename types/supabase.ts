@@ -265,6 +265,9 @@ export type Database = {
           model: string;
           name: string;
           organization_id: string;
+          routing_hint: string | null;
+          signature_enabled: boolean;
+          signature_label: string | null;
           slug: string;
           status: Database["public"]["Enums"]["agent_status"];
           system_prompt: string;
@@ -283,6 +286,9 @@ export type Database = {
           model: string;
           name: string;
           organization_id: string;
+          routing_hint?: string | null;
+          signature_enabled?: boolean;
+          signature_label?: string | null;
           slug: string;
           status?: Database["public"]["Enums"]["agent_status"];
           system_prompt?: string;
@@ -301,6 +307,9 @@ export type Database = {
           model?: string;
           name?: string;
           organization_id?: string;
+          routing_hint?: string | null;
+          signature_enabled?: boolean;
+          signature_label?: string | null;
           slug?: string;
           status?: Database["public"]["Enums"]["agent_status"];
           system_prompt?: string;
@@ -683,6 +692,7 @@ export type Database = {
       };
       documents: {
         Row: {
+          allowed_agent_ids: string[] | null;
           byte_size: number | null;
           char_count: number;
           chunk_count: number;
@@ -705,6 +715,7 @@ export type Database = {
           updated_at: string;
         };
         Insert: {
+          allowed_agent_ids?: string[] | null;
           byte_size?: number | null;
           char_count?: number;
           chunk_count?: number;
@@ -727,6 +738,7 @@ export type Database = {
           updated_at?: string;
         };
         Update: {
+          allowed_agent_ids?: string[] | null;
           byte_size?: number | null;
           char_count?: number;
           chunk_count?: number;
@@ -1581,6 +1593,7 @@ export type Database = {
       };
       whatsapp_conversations: {
         Row: {
+          active_agent_assigned_at: string | null;
           active_agent_id: string | null;
           bot_paused: boolean;
           contact_jid: string;
@@ -1591,6 +1604,7 @@ export type Database = {
           handoff_reason: string | null;
           handoff_requested_at: string | null;
           handoff_status: string;
+          handoff_summary: string | null;
           id: string;
           instance_id: string | null;
           last_message_at: string;
@@ -1602,6 +1616,7 @@ export type Database = {
           updated_at: string;
         };
         Insert: {
+          active_agent_assigned_at?: string | null;
           active_agent_id?: string | null;
           bot_paused?: boolean;
           contact_jid: string;
@@ -1612,6 +1627,7 @@ export type Database = {
           handoff_reason?: string | null;
           handoff_requested_at?: string | null;
           handoff_status?: string;
+          handoff_summary?: string | null;
           id?: string;
           instance_id?: string | null;
           last_message_at?: string;
@@ -1623,6 +1639,7 @@ export type Database = {
           updated_at?: string;
         };
         Update: {
+          active_agent_assigned_at?: string | null;
           active_agent_id?: string | null;
           bot_paused?: boolean;
           contact_jid?: string;
@@ -1633,6 +1650,7 @@ export type Database = {
           handoff_reason?: string | null;
           handoff_requested_at?: string | null;
           handoff_status?: string;
+          handoff_summary?: string | null;
           id?: string;
           instance_id?: string | null;
           last_message_at?: string;
@@ -1667,6 +1685,73 @@ export type Database = {
           },
         ];
       };
+      whatsapp_instance_agents: {
+        Row: {
+          agent_id: string;
+          contact_categories: string[];
+          created_at: string;
+          id: string;
+          instance_id: string;
+          is_enabled: boolean;
+          keywords: string[];
+          organization_id: string;
+          priority: number;
+          role: string;
+          routing_hint: string | null;
+          updated_at: string;
+        };
+        Insert: {
+          agent_id: string;
+          contact_categories?: string[];
+          created_at?: string;
+          id?: string;
+          instance_id: string;
+          is_enabled?: boolean;
+          keywords?: string[];
+          organization_id: string;
+          priority?: number;
+          role?: string;
+          routing_hint?: string | null;
+          updated_at?: string;
+        };
+        Update: {
+          agent_id?: string;
+          contact_categories?: string[];
+          created_at?: string;
+          id?: string;
+          instance_id?: string;
+          is_enabled?: boolean;
+          keywords?: string[];
+          organization_id?: string;
+          priority?: number;
+          role?: string;
+          routing_hint?: string | null;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "whatsapp_instance_agents_agent_id_fkey";
+            columns: ["agent_id"];
+            isOneToOne: false;
+            referencedRelation: "agents";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "whatsapp_instance_agents_instance_id_fkey";
+            columns: ["instance_id"];
+            isOneToOne: false;
+            referencedRelation: "whatsapp_instances";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "whatsapp_instance_agents_organization_id_fkey";
+            columns: ["organization_id"];
+            isOneToOne: false;
+            referencedRelation: "organizations";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       whatsapp_instances: {
         Row: {
           agent_id: string | null;
@@ -1679,6 +1764,7 @@ export type Database = {
           connected_at: string | null;
           created_at: string;
           id: string;
+          inactivity_reset_hours: number;
           instance_name: string | null;
           last_seen_at: string | null;
           notify_daily_summary: boolean;
@@ -1703,6 +1789,7 @@ export type Database = {
           connected_at?: string | null;
           created_at?: string;
           id?: string;
+          inactivity_reset_hours?: number;
           instance_name?: string | null;
           last_seen_at?: string | null;
           notify_daily_summary?: boolean;
@@ -1727,6 +1814,7 @@ export type Database = {
           connected_at?: string | null;
           created_at?: string;
           id?: string;
+          inactivity_reset_hours?: number;
           instance_name?: string | null;
           last_seen_at?: string | null;
           notify_daily_summary?: boolean;
@@ -1759,6 +1847,8 @@ export type Database = {
       };
       whatsapp_messages: {
         Row: {
+          agent_id: string | null;
+          agent_name: string | null;
           agent_run_id: string | null;
           content: string;
           conversation_id: string;
@@ -1770,6 +1860,8 @@ export type Database = {
           sender_type: string;
         };
         Insert: {
+          agent_id?: string | null;
+          agent_name?: string | null;
           agent_run_id?: string | null;
           content: string;
           conversation_id: string;
@@ -1781,6 +1873,8 @@ export type Database = {
           sender_type: string;
         };
         Update: {
+          agent_id?: string | null;
+          agent_name?: string | null;
           agent_run_id?: string | null;
           content?: string;
           conversation_id?: string;
@@ -1792,6 +1886,13 @@ export type Database = {
           sender_type?: string;
         };
         Relationships: [
+          {
+            foreignKeyName: "whatsapp_messages_agent_id_fkey";
+            columns: ["agent_id"];
+            isOneToOne: false;
+            referencedRelation: "agents";
+            referencedColumns: ["id"];
+          },
           {
             foreignKeyName: "whatsapp_messages_agent_run_id_fkey";
             columns: ["agent_run_id"];
@@ -1993,6 +2094,7 @@ export type Database = {
       };
       match_document_chunks_hybrid: {
         Args: {
+          _agent_id?: string;
           _embedding?: string;
           _knowledge_base_id?: string;
           _limite?: number;

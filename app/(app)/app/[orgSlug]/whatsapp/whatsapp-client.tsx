@@ -2,7 +2,6 @@
 
 import {
   AlertCircleIcon,
-  BotIcon,
   CheckCircle2Icon,
   PlugIcon,
   PlusIcon,
@@ -21,6 +20,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { BotToggle } from "@/components/whatsapp/bot-toggle";
+import { InstanceTeamMap, type TeamAgentOption } from "@/components/whatsapp/instance-team-map";
 import {
   consultarStatusWhatsAppAction,
   criarInstanciaWhatsAppAction,
@@ -29,24 +29,25 @@ import {
   salvarCloudApiAction,
   salvarNotificacoesDonoAction,
   solicitarQrCodeAction,
-  vincularAgenteInstanciaAction,
 } from "@/lib/whatsapp/actions";
+import type { InstanceTeamMember } from "@/lib/whatsapp/routing";
 import type { WhatsAppInstance } from "@/lib/whatsapp/types";
-
-type AgentOption = {
-  id: string;
-  name: string;
-  slug: string;
-};
 
 type Props = {
   orgSlug: string;
   initialInstances: WhatsAppInstance[];
-  agents: AgentOption[];
+  initialTeams: InstanceTeamMember[];
+  agents: TeamAgentOption[];
   canManage: boolean;
 };
 
-export function WhatsAppClient({ orgSlug, initialInstances, agents, canManage }: Props) {
+export function WhatsAppClient({
+  orgSlug,
+  initialInstances,
+  initialTeams,
+  agents,
+  canManage,
+}: Props) {
   const router = useRouter();
   const [instances, setInstances] = useState<WhatsAppInstance[]>(initialInstances);
   const [selectedQrInstanceId, setSelectedQrInstanceId] = useState<string | null>(
@@ -219,23 +220,6 @@ export function WhatsAppClient({ orgSlug, initialInstances, agents, canManage }:
     }
   }
 
-  async function handleVincularAgente(instanceId: string, agentId: string) {
-    const res = await vincularAgenteInstanciaAction({
-      orgSlug,
-      instanceId,
-      agentId: agentId || null,
-    });
-    if (!res.ok) {
-      toast.error(res.error || "Não foi possível trocar o agente.");
-      return;
-    }
-    setInstances((prev) =>
-      prev.map((item) => (item.id === instanceId ? { ...item, agent_id: agentId || null } : item)),
-    );
-    toast.success("Agente vinculado ao número!");
-    router.refresh();
-  }
-
   async function handleCriarNumero(e: React.FormEvent) {
     e.preventDefault();
     setIsLoading(true);
@@ -250,7 +234,9 @@ export function WhatsAppClient({ orgSlug, initialInstances, agents, canManage }:
         return;
       }
       if (!res.data) return;
-      toast.success(`Número "${newInstanceName}" criado! Clique em Conectar QR Code para vincular o aparelho.`);
+      toast.success(
+        `Número "${newInstanceName}" criado! Clique em Conectar QR Code para vincular o aparelho.`,
+      );
       setNewInstanceName("");
       setShowAddForm(false);
       router.refresh();
@@ -322,7 +308,8 @@ export function WhatsAppClient({ orgSlug, initialInstances, agents, canManage }:
           <div>
             <h2 className="font-semibold text-base">Aparelhos Conectados ({instances.length})</h2>
             <p className="text-xs text-muted-foreground">
-              Cada número pode ter um agente exclusivo (ex: Recepção no principal, Vendas em outro número).
+              Cada número pode ter um agente exclusivo (ex: Recepção no principal, Vendas em outro
+              número).
             </p>
           </div>
           {canManage && (
@@ -347,7 +334,10 @@ export function WhatsAppClient({ orgSlug, initialInstances, agents, canManage }:
               </CardDescription>
             </CardHeader>
             <CardContent>
-              <form onSubmit={handleCriarNumero} className="grid grid-cols-1 gap-3 sm:grid-cols-3 items-end">
+              <form
+                onSubmit={handleCriarNumero}
+                className="grid grid-cols-1 gap-3 sm:grid-cols-3 items-end"
+              >
                 <div className="space-y-1.5">
                   <Label className="text-xs">Nome de identificação</Label>
                   <Input
@@ -444,25 +434,15 @@ export function WhatsAppClient({ orgSlug, initialInstances, agents, canManage }:
                   </CardHeader>
 
                   <CardContent className="space-y-4">
-                    <div className="space-y-1.5">
-                      <Label className="text-xs flex items-center gap-1.5 text-muted-foreground">
-                        <BotIcon className="h-3.5 w-3.5" />
-                        Agente que responde neste número:
-                      </Label>
-                      <select
-                        value={inst.agent_id ?? ""}
-                        disabled={!canManage || isLoading}
-                        onChange={(e) => handleVincularAgente(inst.id, e.target.value)}
-                        className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-xs"
-                      >
-                        <option value="">Padrão do workspace (Atendimento)</option>
-                        {agents.map((ag) => (
-                          <option key={ag.id} value={ag.id}>
-                            {ag.name} (@{ag.slug})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
+                    <InstanceTeamMap
+                      orgSlug={orgSlug}
+                      instanceId={inst.id}
+                      legacyAgentId={inst.agent_id}
+                      inactivityResetHours={inst.inactivity_reset_hours ?? 12}
+                      team={initialTeams.filter((t) => t.instanceId === inst.id)}
+                      availableAgents={agents}
+                      canManage={canManage}
+                    />
 
                     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-3">
                       <BotToggle
@@ -523,7 +503,8 @@ export function WhatsAppClient({ orgSlug, initialInstances, agents, canManage }:
                 Conectar "{selectedQrInstance.instance_name || "WhatsApp"}" por QR Code
               </CardTitle>
               <CardDescription className="text-xs">
-                No WhatsApp do celular: Menu (⋮) / Configurações → Aparelhos conectados → Conectar um aparelho.
+                No WhatsApp do celular: Menu (⋮) / Configurações → Aparelhos conectados → Conectar
+                um aparelho.
               </CardDescription>
             </CardHeader>
             <CardContent className="flex flex-col items-center justify-center py-6 space-y-3">
@@ -531,7 +512,11 @@ export function WhatsAppClient({ orgSlug, initialInstances, agents, canManage }:
                 <>
                   <div className="bg-white p-3 rounded-lg border shadow-sm">
                     <img
-                      src={activeQr.startsWith("data:") ? activeQr : `data:image/png;base64,${activeQr}`}
+                      src={
+                        activeQr.startsWith("data:")
+                          ? activeQr
+                          : `data:image/png;base64,${activeQr}`
+                      }
                       alt="QR Code WhatsApp"
                       className="w-52 h-52 object-contain"
                     />
@@ -567,9 +552,12 @@ export function WhatsAppClient({ orgSlug, initialInstances, agents, canManage }:
         {/* Alertas do Responsável e Rotinas Automáticas */}
         <Card className="border-border/70">
           <CardHeader>
-            <CardTitle className="text-base">Alertas do Responsável &amp; Rotinas Automáticas</CardTitle>
+            <CardTitle className="text-base">
+              Alertas do Responsável &amp; Rotinas Automáticas
+            </CardTitle>
             <CardDescription className="text-xs">
-              Defina seu WhatsApp pessoal/gerencial para receber avisos de transbordo, resumo diário às 19h e lembretes para clientes.
+              Defina seu WhatsApp pessoal/gerencial para receber avisos de transbordo, resumo diário
+              às 19h e lembretes para clientes.
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -656,7 +644,8 @@ export function WhatsAppClient({ orgSlug, initialInstances, agents, canManage }:
           <CardHeader>
             <CardTitle className="text-base">Meta Cloud API Oficial (Avançado)</CardTitle>
             <CardDescription className="text-xs">
-              Opcional: use somente se sua empresa utilizar a API oficial da Meta em vez do QR Code local.
+              Opcional: use somente se sua empresa utilizar a API oficial da Meta em vez do QR Code
+              local.
             </CardDescription>
           </CardHeader>
           <CardContent>

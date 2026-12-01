@@ -137,6 +137,8 @@ export type DocumentListItem = {
   updatedAt: string;
   /** true quando existe arquivo no bucket (dá pra baixar de novo). */
   temArquivo: boolean;
+  /** Lista opcional de agentes autorizados (`null` ou vazio = todos os agentes). */
+  allowedAgentIds: string[] | null;
 };
 
 export type DocumentChunkListItem = {

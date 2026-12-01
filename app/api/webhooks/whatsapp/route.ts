@@ -15,6 +15,14 @@ import {
   type WhatsAppIncomingMedia,
 } from "@/lib/whatsapp/media";
 import {
+  formatAgentSignature,
+  formatHistoryForMultiAgent,
+  type InstanceTeamMember,
+  type InstanceTeamRole,
+  matchDeterministicRule,
+  shouldResetSpecialistToEntry,
+} from "@/lib/whatsapp/routing";
+import {
   enviarMensagemWhatsApp,
   enviarPresencaWhatsApp,
   notificarDonoWhatsApp,
@@ -43,6 +51,81 @@ type AgentConfigShape = {
   assistantName?: string;
   companyName?: string;
 };
+
+type TeamMemberWithRaw = InstanceTeamMember & {
+  rawAgent: Record<string, any>;
+};
+
+/** Resolve active team members scoped to a WhatsApp instance, with legacy fallback. */
+async function loadInstanceTeam(
+  pool: ReturnType<typeof systemPool>,
+  opts: {
+    organizationId: string;
+    instanceId?: string | null;
+    instanceAgentId?: string | null;
+  },
+): Promise<{
+  members: TeamMemberWithRaw[];
+  entryAgent: Record<string, any> | null;
+}> {
+  const members: TeamMemberWithRaw[] = [];
+  let entryAgent: Record<string, any> | null = null;
+
+  if (opts.instanceId) {
+    const teamRes = await pool.query(
+      `SELECT wia.id AS binding_id, wia.instance_id, wia.role, wia.routing_hint AS binding_hint,
+              wia.keywords, wia.contact_categories, wia.priority, wia.is_enabled,
+              a.*
+       FROM public.whatsapp_instance_agents wia
+       JOIN public.agents a ON a.id = wia.agent_id
+       WHERE wia.organization_id = $1 AND wia.instance_id = $2
+       ORDER BY (wia.role = 'entry') DESC, wia.priority ASC, a.created_at ASC`,
+      [opts.organizationId, opts.instanceId],
+    );
+
+    for (const row of teamRes.rows) {
+      const member: TeamMemberWithRaw = {
+        id: String(row.binding_id),
+        instanceId: String(row.instance_id),
+        agentId: String(row.id),
+        agentSlug: String(row.slug),
+        agentName: String(row.name),
+        agentDescription: row.description ? String(row.description) : null,
+        role: (row.role === "entry" ? "entry" : "specialist") as InstanceTeamRole,
+        routingHint: row.binding_hint
+          ? String(row.binding_hint)
+          : row.routing_hint
+            ? String(row.routing_hint)
+            : null,
+        keywords: Array.isArray(row.keywords) ? row.keywords.map(String) : [],
+        contactCategories: Array.isArray(row.contact_categories)
+          ? row.contact_categories.map(String)
+          : [],
+        priority: Number(row.priority ?? 100),
+        isEnabled: Boolean(row.is_enabled),
+        status: String(row.status),
+        signatureEnabled: Boolean(row.signature_enabled),
+        signatureLabel: row.signature_label ? String(row.signature_label) : null,
+        rawAgent: row,
+      };
+      if (member.isEnabled && member.status === "active") {
+        members.push(member);
+        if (member.role === "entry" && !entryAgent) {
+          entryAgent = row;
+        }
+      }
+    }
+  }
+
+  if (!entryAgent) {
+    entryAgent = await resolveActiveWebhookAgent(pool, {
+      organizationId: opts.organizationId,
+      instanceAgentId: opts.instanceAgentId,
+    });
+  }
+
+  return { members, entryAgent };
+}
 
 /** Resolve the first active agent for a WhatsApp conversation/instance in priority order. */
 async function resolveActiveWebhookAgent(
@@ -315,6 +398,16 @@ export async function POST(req: Request) {
 
         const cleanText = finalInboundContent.trim() || "[Mensagem recebida]";
 
+        // Capture previous activity timestamp BEFORE updating last_message_at to now()
+        const prevConvRes = await pool.query<{ last_message_at: string | null }>(
+          `SELECT last_message_at
+           FROM public.whatsapp_conversations
+           WHERE organization_id = $1 AND contact_phone = $2
+           LIMIT 1`,
+          [org.id, contactPhone],
+        );
+        const previousLastMessageAt = prevConvRes.rows[0]?.last_message_at ?? null;
+
         // 3. Registra/atualiza a conversa e salva a mensagem recebida na Inbox
         const convRes = await pool.query(
           `INSERT INTO public.whatsapp_conversations (
@@ -426,24 +519,40 @@ export async function POST(req: Request) {
             const [recheckInst, recheckConv] = await Promise.all([
               matchedInstance
                 ? innerPool.query(
-                    `SELECT id, session_key, agent_id, bot_enabled FROM public.whatsapp_instances WHERE id = $1 LIMIT 1`,
+                    `SELECT id, session_key, agent_id, bot_enabled, inactivity_reset_hours
+                     FROM public.whatsapp_instances WHERE id = $1 LIMIT 1`,
                     [matchedInstance.id],
                   )
                 : innerPool.query(
-                    `SELECT id, session_key, agent_id, bot_enabled FROM public.whatsapp_instances WHERE organization_id = $1 ORDER BY created_at ASC LIMIT 1`,
+                    `SELECT id, session_key, agent_id, bot_enabled, inactivity_reset_hours
+                     FROM public.whatsapp_instances WHERE organization_id = $1 ORDER BY created_at ASC LIMIT 1`,
                     [org.id],
                   ),
               innerPool.query(
-                `SELECT bot_paused, active_agent_id, instance_id FROM public.whatsapp_conversations WHERE id = $1 LIMIT 1`,
+                `SELECT bot_paused, active_agent_id, active_agent_assigned_at, handoff_summary, lead_notes, instance_id
+                 FROM public.whatsapp_conversations WHERE id = $1 LIMIT 1`,
                 [conversation.id],
               ),
             ]);
 
             const currentInstance = recheckInst.rows[0] as
-              | { id: string; session_key: string; agent_id: string | null; bot_enabled: boolean }
+              | {
+                  id: string;
+                  session_key: string;
+                  agent_id: string | null;
+                  bot_enabled: boolean;
+                  inactivity_reset_hours: number | null;
+                }
               | undefined;
             const currentConv = recheckConv.rows[0] as
-              | { bot_paused: boolean; active_agent_id: string | null; instance_id: string | null }
+              | {
+                  bot_paused: boolean;
+                  active_agent_id: string | null;
+                  active_agent_assigned_at: string | null;
+                  handoff_summary: string | null;
+                  lead_notes: string | null;
+                  instance_id: string | null;
+                }
               | undefined;
             const replySessionKey = currentInstance?.session_key || activeSessionKey;
             const replyInstanceId = currentInstance?.id || matchedInstance?.id;
@@ -464,15 +573,115 @@ export async function POST(req: Request) {
               return;
             }
 
-            // Resolução Multi-Agente (mesmo número OU vários números):
-            // 1) Agente ativo atribuído à conversa (via transferência ou escolha na Inbox)
-            // 2) Agente padrão vinculado a este número do WhatsApp (whatsapp_instances.agent_id)
-            // 3) Agente 'atendimento' ou primeiro agente ativo do workspace
-            const agent = await resolveActiveWebhookAgent(innerPool, {
+            const isPersonalContactMode = Boolean(
+              matchedContact &&
+                (matchedContact.bot_mode === "pessoal" ||
+                  matchedContact.bot_mode === "avisar_dono"),
+            );
+
+            const teamCtx = await loadInstanceTeam(innerPool, {
               organizationId: org.id,
-              activeAgentId: currentConv?.active_agent_id,
+              instanceId: replyInstanceId ?? currentConv?.instance_id,
               instanceAgentId: currentInstance?.agent_id,
             });
+
+            let agent: Record<string, any> | null = null;
+            let effectiveHandoffSummary = currentConv?.handoff_summary ?? null;
+
+            if (isPersonalContactMode) {
+              // Personal contacts (family/friends) stay exclusively with Personal Secretary / Reception.
+              agent =
+                teamCtx.entryAgent ??
+                (await resolveActiveWebhookAgent(innerPool, {
+                  organizationId: org.id,
+                  activeAgentId: currentConv?.active_agent_id,
+                  instanceAgentId: currentInstance?.agent_id,
+                }));
+            } else {
+              let assignedAgentId = currentConv?.active_agent_id ?? null;
+
+              if (
+                shouldResetSpecialistToEntry({
+                  activeAgentId: assignedAgentId,
+                  entryAgentId: teamCtx.entryAgent?.id,
+                  previousMessageAt: previousLastMessageAt,
+                  inactivityResetHours: currentInstance?.inactivity_reset_hours ?? 12,
+                })
+              ) {
+                assignedAgentId = teamCtx.entryAgent?.id ?? null;
+                effectiveHandoffSummary = null;
+                await innerPool.query(
+                  `UPDATE public.whatsapp_conversations
+                   SET active_agent_id = $1,
+                       active_agent_assigned_at = now(),
+                       handoff_summary = NULL,
+                       updated_at = now()
+                   WHERE id = $2`,
+                  [assignedAgentId, conversation.id],
+                );
+                console.log(
+                  `[webhook/whatsapp] Inatividade atingida: conversa ${conversation.id} retornou para recepção (${teamCtx.entryAgent?.slug}).`,
+                );
+              }
+
+              // Resolve currently active specialist (if assigned and still active)
+              let currentMember = assignedAgentId
+                ? (teamCtx.members.find((m) => m.agentId === assignedAgentId)?.rawAgent ?? null)
+                : null;
+              if (!currentMember && assignedAgentId) {
+                currentMember = await resolveActiveWebhookAgent(innerPool, {
+                  organizationId: org.id,
+                  activeAgentId: assignedAgentId,
+                  instanceAgentId: currentInstance?.agent_id,
+                });
+              }
+
+              const atEntryOrUnassigned =
+                !currentMember ||
+                (teamCtx.entryAgent && currentMember.id === teamCtx.entryAgent.id);
+
+              if (atEntryOrUnassigned) {
+                const fastMatch = matchDeterministicRule({
+                  messageText: cleanText,
+                  contactCategory: matchedContact?.category ?? null,
+                  isPersonalContactMode: false,
+                  team: teamCtx.members,
+                });
+
+                if (fastMatch) {
+                  const matchedRaw =
+                    teamCtx.members.find((m) => m.agentId === fastMatch.member.agentId)?.rawAgent ??
+                    null;
+                  if (matchedRaw) {
+                    agent = matchedRaw;
+                    effectiveHandoffSummary = `Roteamento automático (${fastMatch.reason})`;
+                    await innerPool.query(
+                      `UPDATE public.whatsapp_conversations
+                       SET active_agent_id = $1,
+                           active_agent_assigned_at = now(),
+                           handoff_summary = $2,
+                           updated_at = now()
+                       WHERE id = $3`,
+                      [matchedRaw.id, effectiveHandoffSummary, conversation.id],
+                    );
+                    console.log(
+                      `[webhook/whatsapp] Roteamento rápido: ${matchedRaw.slug} assumiu por ${fastMatch.reason}.`,
+                    );
+                  }
+                }
+              }
+
+              if (!agent) {
+                agent =
+                  currentMember ??
+                  teamCtx.entryAgent ??
+                  (await resolveActiveWebhookAgent(innerPool, {
+                    organizationId: org.id,
+                    activeAgentId: currentConv?.active_agent_id,
+                    instanceAgentId: currentInstance?.agent_id,
+                  }));
+              }
+            }
 
             if (!agent) {
               console.log(
@@ -487,10 +696,12 @@ export async function POST(req: Request) {
               return;
             }
 
-            // Garante que a conversa exiba na Inbox qual agente assumiu o atendimento
             if (!currentConv?.active_agent_id) {
               await innerPool.query(
-                `UPDATE public.whatsapp_conversations SET active_agent_id = $1 WHERE id = $2 AND active_agent_id IS NULL`,
+                `UPDATE public.whatsapp_conversations
+                 SET active_agent_id = $1,
+                     active_agent_assigned_at = COALESCE(active_agent_assigned_at, now())
+                 WHERE id = $2 AND active_agent_id IS NULL`,
                 [agent.id, conversation.id],
               );
             }
@@ -509,12 +720,8 @@ export async function POST(req: Request) {
               return;
             }
 
-            const isPersonalContactMode =
-              matchedContact &&
-              (matchedContact.bot_mode === "pessoal" || matchedContact.bot_mode === "avisar_dono");
-
-            // Carrega serviços ativos, histórico da conversa e colegas (ou contexto pessoal caloroso)
-            const [servicesRes, historyRes, teamAgentsRes] = await Promise.all([
+            // Carrega serviços ativos e histórico recente identificado por agente
+            const [servicesRes, historyRes] = await Promise.all([
               innerPool.query(
                 `SELECT name, description, price_cents, duration_minutes, is_addon
                  FROM public.service_items
@@ -523,23 +730,33 @@ export async function POST(req: Request) {
                 [org.id],
               ),
               innerPool.query(
-                `SELECT direction, content
+                `SELECT direction, content, agent_id, agent_name
                  FROM public.whatsapp_messages
                  WHERE conversation_id = $1
                  ORDER BY created_at DESC
                  LIMIT 14`,
                 [conversation.id],
               ),
-              innerPool.query(
-                `SELECT slug, name, description
-                 FROM public.agents
-                 WHERE organization_id = $1 AND status = 'active' AND id <> $2
-                 ORDER BY name ASC`,
-                [org.id, agent.id],
-              ),
             ]);
 
-            let effectiveAgent = agent;
+            const rawHistoryRows = historyRes.rows.reverse() as Array<{
+              direction: string;
+              content: string;
+              agent_id: string | null;
+              agent_name: string | null;
+            }>;
+
+            const buildColleaguesList = (excludeAgentId: string) => {
+              const scopedTeam = teamCtx.members.filter((m) => m.agentId !== excludeAgentId);
+              return scopedTeam.map((m) => ({
+                slug: m.agentSlug,
+                nome: m.agentName,
+                papel: m.role === "entry" ? "recepcao" : "especialista",
+                quando_acionar: m.routingHint || m.agentDescription || null,
+              }));
+            };
+
+            let effectiveAgent: Record<string, any> = agent;
             let personalMeta: Record<string, unknown> | null = null;
             if (isPersonalContactMode && matchedContact) {
               const personalCtx = await loadPersonalReplyContext({
@@ -573,23 +790,50 @@ export async function POST(req: Request) {
               adicional: Boolean(s.is_addon),
             }));
 
-            const equipeAgentesDisponiveis = teamAgentsRes.rows.map((t) => ({
-              slug: String(t.slug),
-              nome: String(t.name),
-              especialidade: t.description ? String(t.description) : null,
-            }));
+            const buildHistory = (forAgentId: string): AgentRunMessage[] => {
+              const msgs = formatHistoryForMultiAgent({
+                messages: rawHistoryRows,
+                currentAgentId: forAgentId,
+              });
+              if (msgs.length === 0) {
+                msgs.push({ role: "user", content: cleanText });
+              }
+              return msgs;
+            };
 
-            const historyMessages: AgentRunMessage[] = historyRes.rows
-              .reverse()
-              .map((m) => ({
-                role: m.direction === "inbound" ? ("user" as const) : ("assistant" as const),
-                content: String(m.content || "").slice(0, 4000) || "...",
-              }))
-              .filter((m) => m.content.trim().length > 0);
-
-            if (historyMessages.length === 0) {
-              historyMessages.push({ role: "user", content: cleanText });
-            }
+            const buildPayload = (
+              targetAgent: Record<string, any>,
+              extra: Record<string, unknown> = {},
+            ) => {
+              const colegas = !isPersonalContactMode
+                ? buildColleaguesList(String(targetAgent.id))
+                : [];
+              return {
+                messages: buildHistory(String(targetAgent.id)),
+                data: {
+                  canal: "whatsapp",
+                  agente_atual: { slug: targetAgent.slug, nome: targetAgent.name },
+                  conversation_id: conversation.id,
+                  contato_telefone: contactPhone,
+                  contato_nome: matchedContact?.name || senderName,
+                  contato_jid: from,
+                  ...(personalMeta ?? {}),
+                  ...(!isPersonalContactMode && effectiveHandoffSummary
+                    ? { resumo_transferencia: effectiveHandoffSummary }
+                    : {}),
+                  ...(!isPersonalContactMode && currentConv?.lead_notes
+                    ? { anotacoes_atendimento: currentConv.lead_notes }
+                    : {}),
+                  ...(!isPersonalContactMode && catalogoServicosAtivos.length > 0
+                    ? { catalogo_servicos_ativos: catalogoServicosAtivos }
+                    : {}),
+                  ...(!isPersonalContactMode && colegas.length > 0
+                    ? { equipe_agentes_disponiveis: colegas }
+                    : {}),
+                  ...extra,
+                },
+              };
+            };
 
             const imp = await createImpersonatedClient({
               jobId: "",
@@ -600,44 +844,27 @@ export async function POST(req: Request) {
             let respostaTexto = "";
             let runId: string | null = null;
             let lastRunError = "";
+            let respondingAgent: Record<string, any> = effectiveAgent;
 
             if (imp.ok) {
-              try {
-                const runPayload = {
-                  messages: historyMessages,
-                  data: {
-                    canal: "whatsapp",
-                    agente_atual: { slug: effectiveAgent.slug, nome: effectiveAgent.name },
-                    conversation_id: conversation.id,
-                    contato_telefone: contactPhone,
-                    contato_nome: matchedContact?.name || senderName,
-                    contato_jid: from,
-                    ...(personalMeta ?? {}),
-                    ...(!isPersonalContactMode && catalogoServicosAtivos.length > 0
-                      ? { catalogo_servicos_ativos: catalogoServicosAtivos }
-                      : {}),
-                    ...(!isPersonalContactMode && equipeAgentesDisponiveis.length > 0
-                      ? { equipe_agentes_disponiveis: equipeAgentesDisponiveis }
-                      : {}),
-                  },
-                };
-
-                let outcome = await runAgent({
+              const runWithSelfHeal = async (
+                targetAgent: Record<string, any>,
+                payload: ReturnType<typeof buildPayload>,
+              ) => {
+                let res = await runAgent({
                   supabase: imp.sessao.supabase,
-                  agent: effectiveAgent,
+                  agent: targetAgent as any,
                   organization: org,
                   user: { id: imp.sessao.userId, role: imp.sessao.role },
                   triggerKind: "webhook",
-                  input: runPayload,
+                  input: payload,
                   modo: "real",
                 });
 
-                // Self-healing: se falhou por falta de chave em outro provedor mas o workspace
-                // já possui chave gratuita do Google Gemini, corrige o agente e re-executa.
                 if (
-                  !outcome.ok &&
-                  !String(effectiveAgent.model || "").startsWith("google:") &&
-                  outcome.error.toLowerCase().includes("falta cadastrar a chave")
+                  !res.ok &&
+                  !String(targetAgent.model || "").startsWith("google:") &&
+                  res.error.toLowerCase().includes("falta cadastrar a chave")
                 ) {
                   const hasGoogleKey = await innerPool.query(
                     `SELECT 1 FROM public.credentials WHERE organization_id = $1 AND provider = 'google' LIMIT 1`,
@@ -646,23 +873,79 @@ export async function POST(req: Request) {
                   if (hasGoogleKey.rows.length > 0) {
                     await innerPool.query(
                       `UPDATE public.agents SET model = $1, updated_at = now() WHERE id = $2`,
-                      [DEFAULT_MODEL_ID, effectiveAgent.id],
+                      [DEFAULT_MODEL_ID, targetAgent.id],
                     );
-                    outcome = await runAgent({
+                    res = await runAgent({
                       supabase: imp.sessao.supabase,
-                      agent: { ...effectiveAgent, model: DEFAULT_MODEL_ID },
+                      agent: { ...targetAgent, model: DEFAULT_MODEL_ID } as any,
                       organization: org,
                       user: { id: imp.sessao.userId, role: imp.sessao.role },
                       triggerKind: "webhook",
-                      input: runPayload,
+                      input: payload,
                       modo: "real",
                     });
                   }
                 }
+                return res;
+              };
+
+              try {
+                const outcome = await runWithSelfHeal(effectiveAgent, buildPayload(effectiveAgent));
 
                 if (outcome.ok) {
                   respostaTexto = outcome.data.output.trim();
                   runId = outcome.data.runId;
+
+                  // Single-turn instant handoff (max 1 hop): if agent called transferir-agente,
+                  // immediately dispatch the destination specialist within this same reply turn.
+                  if (
+                    !isPersonalContactMode &&
+                    outcome.data.toolsUsed.includes("transferir-agente")
+                  ) {
+                    const postTransferRes = await innerPool.query<{
+                      active_agent_id: string | null;
+                      handoff_summary: string | null;
+                    }>(
+                      `SELECT active_agent_id, handoff_summary FROM public.whatsapp_conversations WHERE id = $1 LIMIT 1`,
+                      [conversation.id],
+                    );
+                    const nextAgentId = postTransferRes.rows[0]?.active_agent_id;
+                    if (nextAgentId && nextAgentId !== effectiveAgent.id) {
+                      const nextAgent =
+                        teamCtx.members.find((m) => m.agentId === nextAgentId)?.rawAgent ??
+                        (await resolveActiveWebhookAgent(innerPool, {
+                          organizationId: org.id,
+                          activeAgentId: nextAgentId,
+                        }));
+
+                      const nextCfg = (nextAgent?.config || {}) as AgentConfigShape;
+                      if (nextAgent && nextAgent.status === "active" && nextCfg.enabled !== false) {
+                        const handoffPayload = buildPayload(nextAgent, {
+                          handoff_origem: {
+                            agente_anterior_nome: effectiveAgent.name,
+                            agente_anterior_slug: effectiveAgent.slug,
+                            resumo:
+                              postTransferRes.rows[0]?.handoff_summary ||
+                              effectiveHandoffSummary ||
+                              "",
+                          },
+                          resumo_transferencia:
+                            postTransferRes.rows[0]?.handoff_summary ||
+                            effectiveHandoffSummary ||
+                            null,
+                        });
+                        const secondOutcome = await runWithSelfHeal(nextAgent, handoffPayload);
+                        if (secondOutcome.ok && secondOutcome.data.output.trim()) {
+                          respostaTexto = secondOutcome.data.output.trim();
+                          runId = secondOutcome.data.runId;
+                          respondingAgent = nextAgent;
+                          console.log(
+                            `[webhook/whatsapp] Handoff instantâneo em turno único: ${effectiveAgent.slug} -> ${nextAgent.slug}.`,
+                          );
+                        }
+                      }
+                    }
+                  }
                 } else {
                   runId = outcome.runId;
                   lastRunError = outcome.error;
@@ -674,7 +957,8 @@ export async function POST(req: Request) {
             }
 
             if (!respostaTexto) {
-              const nomeAssistente = cfg.assistantName || agent.name || "Atendente Virtual";
+              const nomeAssistente =
+                cfg.assistantName || respondingAgent.name || "Atendente Virtual";
               if (lastRunError) {
                 respostaTexto = `Desculpe, tive uma instabilidade técnica momentânea para consultar o sistema (${lastRunError.split(".")[0]}). Nossa equipe já foi sinalizada e você pode tentar novamente em instantes.`;
               } else {
@@ -683,10 +967,21 @@ export async function POST(req: Request) {
               }
             }
 
+            const finalReplyText = isPersonalContactMode
+              ? respostaTexto
+              : formatAgentSignature({
+                  text: respostaTexto,
+                  signatureEnabled: Boolean(respondingAgent.signature_enabled),
+                  signatureLabel: respondingAgent.signature_label
+                    ? String(respondingAgent.signature_label)
+                    : null,
+                  agentName: String(respondingAgent.name || "Atendente"),
+                });
+
             const envio = await enviarMensagemWhatsApp({
               organizationId: org.id,
               to: from,
-              text: respostaTexto,
+              text: finalReplyText,
               instanceId: replyInstanceId,
               sessionKey: replySessionKey,
             });
@@ -703,12 +998,25 @@ export async function POST(req: Request) {
               return;
             }
 
+            const recordedAgentName =
+              (respondingAgent.signature_label
+                ? String(respondingAgent.signature_label).trim()
+                : "") || String(respondingAgent.name || "IA");
+
             await innerPool.query(
               `INSERT INTO public.whatsapp_messages (
-                 organization_id, conversation_id, direction, sender_type, content, provider_msg_id, agent_run_id
+                 organization_id, conversation_id, direction, sender_type, content, provider_msg_id, agent_run_id, agent_id, agent_name
                )
-               VALUES ($1, $2, 'outbound', 'ai', $3, $4, $5)`,
-              [org.id, conversation.id, respostaTexto, envio.messageId ?? null, runId],
+               VALUES ($1, $2, 'outbound', 'ai', $3, $4, $5, $6, $7)`,
+              [
+                org.id,
+                conversation.id,
+                finalReplyText,
+                envio.messageId ?? null,
+                runId,
+                respondingAgent.id ?? null,
+                recordedAgentName,
+              ],
             );
 
             await innerPool.query(
@@ -718,7 +1026,7 @@ export async function POST(req: Request) {
                    unread_count = 0,
                    updated_at = now()
                WHERE id = $2`,
-              [respostaTexto.slice(0, 200), conversation.id],
+              [finalReplyText.slice(0, 200), conversation.id],
             );
 
             if (matchedContact?.bot_mode === "avisar_dono") {
