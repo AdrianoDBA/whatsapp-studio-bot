@@ -6,6 +6,7 @@ import type { ActionResult } from "@/lib/action-result";
 import { getToolCatalog } from "@/lib/agents/tools";
 import { DEFAULT_MODEL_ID } from "@/lib/ai/catalog";
 import { requireOrgRole } from "@/lib/auth/guards";
+import { systemPool } from "@/lib/automation/pg";
 import { logError } from "@/lib/logger";
 import { createClient } from "@/lib/supabase/server";
 import {
@@ -157,21 +158,35 @@ export async function alternarStatusAgenteAction(
       orgSlug: parsed.data.orgSlug,
       roles: ["owner", "admin"],
     });
-    const supabase = await createClient();
     const nextStatus = parsed.data.active ? "active" : "draft";
+    const pool = systemPool();
 
-    const { error } = await supabase
-      .from("agents")
-      .update({ status: nextStatus, updated_at: new Date().toISOString() })
-      .eq("id", parsed.data.agentId)
-      .eq("organization_id", org.id);
+    const updatedRes = await pool.query<{ slug: string }>(
+      `UPDATE public.agents
+       SET status = $1,
+           config = jsonb_set(coalesce(config, '{}'::jsonb), '{botActive}', $2::jsonb),
+           updated_at = now()
+       WHERE id = $3 AND organization_id = $4
+       RETURNING slug`,
+      [nextStatus, JSON.stringify(parsed.data.active), parsed.data.agentId, org.id],
+    );
 
-    if (error) {
-      logError("agents.alternarStatus", error);
-      return { ok: false, error: "Não foi possível alterar o status do agente." };
+    const updatedSlug = updatedRes.rows[0]?.slug;
+    if (!updatedSlug) {
+      return { ok: false, error: "Agente não encontrado." };
     }
 
+    await pool.query(
+      `UPDATE public.whatsapp_instances
+       SET bot_enabled = $1,
+           updated_at = now()
+       WHERE organization_id = $2
+         AND (agent_id = $3 OR (agent_id IS NULL AND $4 = 'atendimento'))`,
+      [parsed.data.active, org.id, parsed.data.agentId, updatedSlug],
+    );
+
     revalidatePath(`/app/${parsed.data.orgSlug}/agentes`);
+    revalidatePath(`/app/${parsed.data.orgSlug}/whatsapp`);
     revalidatePath(`/app/${parsed.data.orgSlug}/dashboard`);
     return { ok: true, data: { status: nextStatus } };
   } catch (err) {

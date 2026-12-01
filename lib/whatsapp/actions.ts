@@ -332,18 +332,48 @@ export async function alternarBotAction({
       logError("whatsapp.alternarBot.instance", instErr);
     }
 
-    if (!instanceId) {
-      const pool = systemPool();
+    const pool = systemPool();
+    const nextStatus = enabled ? "active" : "draft";
+
+    if (instanceId) {
+      const { rows } = await pool.query<{ agent_id: string | null }>(
+        `SELECT agent_id FROM public.whatsapp_instances WHERE id = $1 AND organization_id = $2 LIMIT 1`,
+        [instanceId, org.id],
+      );
+      const linkedAgentId = rows[0]?.agent_id;
+
+      if (linkedAgentId) {
+        await pool.query(
+          `UPDATE public.agents
+           SET status = $1,
+               config = jsonb_set(coalesce(config, '{}'::jsonb), '{botActive}', $2::jsonb),
+               updated_at = now()
+           WHERE id = $3 AND organization_id = $4`,
+          [nextStatus, JSON.stringify(enabled), linkedAgentId, org.id],
+        );
+      } else {
+        await pool.query(
+          `UPDATE public.agents
+           SET status = $1,
+               config = jsonb_set(coalesce(config, '{}'::jsonb), '{botActive}', $2::jsonb),
+               updated_at = now()
+           WHERE organization_id = $3 AND slug = 'atendimento'`,
+          [nextStatus, JSON.stringify(enabled), org.id],
+        );
+      }
+    } else {
       await pool.query(
         `UPDATE public.agents
-         SET config = jsonb_set(coalesce(config, '{}'::jsonb), '{botActive}', $1::jsonb),
+         SET status = $1,
+             config = jsonb_set(coalesce(config, '{}'::jsonb), '{botActive}', $2::jsonb),
              updated_at = now()
-         WHERE organization_id = $2 AND slug = 'atendimento'`,
-        [JSON.stringify(enabled), org.id],
+         WHERE organization_id = $3 AND slug = 'atendimento'`,
+        [nextStatus, JSON.stringify(enabled), org.id],
       );
     }
 
     revalidatePath(`/app/${orgSlug}/whatsapp`);
+    revalidatePath(`/app/${orgSlug}/agentes`);
     revalidatePath(`/app/${orgSlug}/agentes/atendimento`);
     revalidatePath(`/app/${orgSlug}/dashboard`);
 

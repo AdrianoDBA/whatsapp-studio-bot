@@ -6,14 +6,8 @@ import { createImpersonatedClient } from "@/lib/automation/impersonate";
 import { systemPool } from "@/lib/automation/pg";
 import { getLicenseStatus } from "@/lib/license/verify";
 import { logError } from "@/lib/logger";
-import {
-  loadPersonalReplyContext,
-  resolveContactByPhone,
-} from "@/lib/personal/personal-context";
-import {
-  agendarRespostaComDebounce,
-  getWhatsAppDebounceMs,
-} from "@/lib/whatsapp/debounce";
+import { loadPersonalReplyContext, resolveContactByPhone } from "@/lib/personal/personal-context";
+import { agendarRespostaComDebounce, getWhatsAppDebounceMs } from "@/lib/whatsapp/debounce";
 import { verifyHmacSignature } from "@/lib/whatsapp/hmac";
 import {
   baixarMidiaMetaCloud,
@@ -42,6 +36,47 @@ type InstanceRouteRow = {
   bot_enabled: boolean;
   cloud_access_token: string | null;
 };
+
+type AgentConfigShape = {
+  botActive?: boolean;
+  enabled?: boolean;
+  assistantName?: string;
+  companyName?: string;
+};
+
+/** Resolve the first active agent for a WhatsApp conversation/instance in priority order. */
+async function resolveActiveWebhookAgent(
+  pool: ReturnType<typeof systemPool>,
+  opts: {
+    organizationId: string;
+    activeAgentId?: string | null;
+    instanceAgentId?: string | null;
+  },
+) {
+  const candidateAgentIds = [opts.activeAgentId, opts.instanceAgentId].filter((id): id is string =>
+    Boolean(id),
+  );
+
+  for (const candidateId of candidateAgentIds) {
+    const candRes = await pool.query(
+      `SELECT * FROM public.agents WHERE id = $1 AND organization_id = $2 AND status = 'active' LIMIT 1`,
+      [candidateId, opts.organizationId],
+    );
+    if (candRes.rows[0]) {
+      return candRes.rows[0];
+    }
+  }
+
+  const fallbackRes = await pool.query(
+    `SELECT *
+     FROM public.agents
+     WHERE organization_id = $1 AND status = 'active'
+     ORDER BY (slug = 'atendimento') DESC, created_at ASC
+     LIMIT 1`,
+    [opts.organizationId],
+  );
+  return fallbackRes.rows[0] ?? null;
+}
 
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
@@ -80,9 +115,7 @@ export async function POST(req: Request) {
     if (body.from && (body.text || body.message || body.media)) {
       from = String(body.from);
       incomingText =
-        typeof body.text === "string"
-          ? body.text
-          : body.text?.body || body.message?.body || "";
+        typeof body.text === "string" ? body.text : body.text?.body || body.message?.body || "";
       sessionId = String(body.sessionId || body.profile || "default");
       senderName = String(body.name || (body.is_self_chat ? "Você" : "Cliente"));
       providerMsgId = body.id ? String(body.id) : null;
@@ -327,7 +360,9 @@ export async function POST(req: Request) {
         // 4. Verifica licença deste computador + travas de pausa + modo silencioso de contato pessoal
         const license = getLicenseStatus();
         if (!license.valid) {
-          console.warn(`[webhook/whatsapp] Licença bloqueada (${license.reason}). Resposta automática pausada.`);
+          console.warn(
+            `[webhook/whatsapp] Licença bloqueada (${license.reason}). Resposta automática pausada.`,
+          );
           return;
         }
 
@@ -355,6 +390,23 @@ export async function POST(req: Request) {
 
         if (!runAsUserId) {
           logError("whatsapp.noOwner", new Error(`Sem owner/admin em ${org.id}`));
+          return;
+        }
+
+        const preflightAgent = await resolveActiveWebhookAgent(pool, {
+          organizationId: org.id,
+          activeAgentId: conversation.active_agent_id,
+          instanceAgentId: matchedInstance?.agent_id,
+        });
+        const preflightCfg = (preflightAgent?.config || {}) as AgentConfigShape;
+        if (
+          !preflightAgent ||
+          preflightAgent.status !== "active" ||
+          preflightCfg.enabled === false
+        ) {
+          console.log(
+            `[webhook/whatsapp] Nenhum agente ativo para responder (org=${org.id}, instance=${activeSessionKey}). Mensagem salva na Inbox.`,
+          );
           return;
         }
 
@@ -400,6 +452,9 @@ export async function POST(req: Request) {
               (currentInstance && currentInstance.bot_enabled === false) ||
               currentConv?.bot_paused
             ) {
+              console.log(
+                `[webhook/whatsapp] Debounce cancelado: bot desligado/pausado para ${contactPhone} (org=${org.id}).`,
+              );
               await enviarPresencaWhatsApp({
                 organizationId: org.id,
                 to: from,
@@ -413,37 +468,22 @@ export async function POST(req: Request) {
             // 1) Agente ativo atribuído à conversa (via transferência ou escolha na Inbox)
             // 2) Agente padrão vinculado a este número do WhatsApp (whatsapp_instances.agent_id)
             // 3) Agente 'atendimento' ou primeiro agente ativo do workspace
-            let agent: any = null;
-            const candidateAgentIds = [
-              currentConv?.active_agent_id,
-              currentInstance?.agent_id,
-            ].filter((id): id is string => Boolean(id));
-
-            for (const candidateId of candidateAgentIds) {
-              const candRes = await innerPool.query(
-                `SELECT * FROM public.agents WHERE id = $1 AND organization_id = $2 AND status = 'active' LIMIT 1`,
-                [candidateId, org.id],
-              );
-              if (candRes.rows[0]) {
-                agent = candRes.rows[0];
-                break;
-              }
-            }
+            const agent = await resolveActiveWebhookAgent(innerPool, {
+              organizationId: org.id,
+              activeAgentId: currentConv?.active_agent_id,
+              instanceAgentId: currentInstance?.agent_id,
+            });
 
             if (!agent) {
-              const agentRowRes = await innerPool.query(
-                `SELECT *
-                 FROM public.agents
-                 WHERE organization_id = $1 AND (slug = 'atendimento' OR status = 'active')
-                 ORDER BY (status = 'active') DESC, (slug = 'atendimento') DESC, created_at ASC
-                 LIMIT 1`,
-                [org.id],
+              console.log(
+                `[webhook/whatsapp] Debounce cancelado: nenhum agente ativo encontrado para org=${org.id}.`,
               );
-              agent = agentRowRes.rows[0];
-            }
-
-            if (!agent) {
-              logError("whatsapp.noAgent", new Error(`Nenhum agente encontrado para org ${org.id}`));
+              await enviarPresencaWhatsApp({
+                organizationId: org.id,
+                to: from,
+                state: "paused",
+                sessionKey: replySessionKey,
+              });
               return;
             }
 
@@ -455,13 +495,11 @@ export async function POST(req: Request) {
               );
             }
 
-            const cfg = (agent.config || {}) as {
-              botActive?: boolean;
-              enabled?: boolean;
-              assistantName?: string;
-              companyName?: string;
-            };
-            if (cfg.botActive === false || cfg.enabled === false) {
+            const cfg = (agent.config || {}) as AgentConfigShape;
+            if (agent.status !== "active" || cfg.enabled === false) {
+              console.log(
+                `[webhook/whatsapp] Debounce cancelado: agente ${agent.slug} (${agent.id}) inativo (status=${agent.status}, enabled=${String(cfg.enabled)}).`,
+              );
               await enviarPresencaWhatsApp({
                 organizationId: org.id,
                 to: from,
