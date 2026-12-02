@@ -131,6 +131,7 @@ export function AppSidebar({ orgSlug, currentOrg, orgs, currentRole, isPlatformA
           <span className="font-mono text-[11px] text-muted-foreground">v{appConfig.version}</span>
           <Link
             href={`${base}/settings/profile`}
+            prefetch={false}
             className="grid h-7 w-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground"
             aria-label="Configurações"
           >
@@ -149,7 +150,7 @@ function NavLink({ item, pathname }: { item: NavRenderItem; pathname: string }) 
   return (
     <SidebarMenuItem>
       <SidebarMenuButton
-        render={<Link href={item.href} />}
+        render={<Link href={item.href} prefetch={false} />}
         isActive={active}
         tooltip={item.label}
         className="relative h-8"

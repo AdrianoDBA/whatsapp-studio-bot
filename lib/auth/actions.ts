@@ -97,6 +97,21 @@ export async function signInAction(input: SignInInput): Promise<ActionResult> {
   if (error) {
     logError("auth.signIn", error);
     await padLatency(startedAt);
+    const msg = error.message?.toLowerCase() ?? "";
+    const status = (error as { status?: number; code?: string }).status;
+    const code = (error as { code?: string }).code;
+    if (
+      status === 0 ||
+      code === "supabase_unreachable" ||
+      msg.includes("banco de dados local indisponível") ||
+      msg.includes("fetch failed")
+    ) {
+      return {
+        ok: false,
+        error:
+          "Banco de dados local (Docker/Supabase) está desligado ou iniciando. Abra o Docker Desktop e rode ./iniciar.sh novamente.",
+      };
+    }
     return {
       ok: false,
       error: "Email ou senha incorretos. Se não confirmou o email ainda, cheque sua caixa.",

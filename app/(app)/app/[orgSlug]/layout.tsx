@@ -28,21 +28,11 @@ export default async function AppLayout({ children, params }: Props) {
 
   const { orgSlug } = await params;
   const { user, org, role } = await requireOrgMember({ orgSlug });
-  const orgs = await getUserOrgs(user.id);
-  // Só pra decidir se a barra lateral mostra o grupo "plataforma". A tela em
-  // si confere de novo com requirePlatformAdmin().
-  const donoDaPlataforma = await isPlatformAdmin(user.id);
-
   const supabase = await createClient();
 
-  // As duas leituras não dependem uma da outra, então elas vão juntas: o teto
-  // entra em TODA página do workspace, e uma ida a mais ao banco em fila
-  // atrasaria a tela inteira.
-  //
-  // ⚠️ `getBudgetStatus` NUNCA LANÇA — ela devolve `null` quando não deu pra
-  // ler. É por isso que ela pode morar no layout: uma leitura que piscou some a
-  // faixa daquela volta, e não derruba todas as telas do workspace.
-  const [{ data: profile }, teto] = await Promise.all([
+  const [orgs, donoDaPlataforma, { data: profile }, teto] = await Promise.all([
+    getUserOrgs(user.id),
+    isPlatformAdmin(user.id),
     supabase.from("profiles").select("full_name, avatar_url").eq("id", user.id).maybeSingle(),
     getBudgetStatus({ organizationId: org.id, supabase }),
   ]);

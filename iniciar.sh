@@ -5,71 +5,203 @@ DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 cd "$DIR"
 mkdir -p "$DIR/logs"
 
+HEADLESS=0
+DEV_MODE=0
+FORCE_REBUILD=0
+
+for arg in "$@"; do
+  case "$arg" in
+    --headless) HEADLESS=1 ;;
+    --dev) DEV_MODE=1 ;;
+    --rebuild) FORCE_REBUILD=1 ;;
+  esac
+done
+
+if [ "${ATENDEAI_HEADLESS:-0}" = "1" ]; then
+  HEADLESS=1
+fi
+
+stop_pid_file() {
+  local pid_file="$1"
+  if [ ! -f "$pid_file" ]; then
+    return 0
+  fi
+  local pid
+  pid="$(cat "$pid_file" 2>/dev/null || true)"
+  rm -f "$pid_file"
+  if [ -z "$pid" ] || [ "$pid" = "$$" ] || ! kill -0 "$pid" 2>/dev/null; then
+    return 0
+  fi
+  kill -TERM "$pid" 2>/dev/null || true
+  for _ in $(seq 1 10); do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      return 0
+    fi
+    sleep 0.2
+  done
+  kill -KILL "$pid" 2>/dev/null || true
+}
+
+port_open() {
+  local host="$1"
+  local port="$2"
+  node -e '
+    const net = require("net");
+    const s = net.connect({ host: process.argv[1], port: Number(process.argv[2]) });
+    const t = setTimeout(() => { s.destroy(); process.exit(1); }, 800);
+    s.on("connect", () => { clearTimeout(t); s.end(); process.exit(0); });
+    s.on("error", () => { clearTimeout(t); process.exit(1); });
+  ' "$host" "$port" 2>/dev/null
+}
+
+compute_build_hash() {
+  node -e '
+    const crypto = require("crypto");
+    const fs = require("fs");
+    const path = require("path");
+    const cp = require("child_process");
+
+    const hash = crypto.createHash("sha256");
+    try {
+      hash.update(cp.execSync("git rev-parse HEAD 2>/dev/null || true").toString());
+      hash.update(
+        cp.execSync("git status --porcelain app components config lib proxy.ts next.config.ts package.json 2>/dev/null || true").toString()
+      );
+    } catch {}
+
+    const targets = ["app", "components", "config", "lib", "proxy.ts", "next.config.ts", "package.json"];
+    const walk = (p) => {
+      if (!fs.existsSync(p)) return;
+      const st = fs.statSync(p);
+      if (st.isDirectory()) {
+        for (const entry of fs.readdirSync(p).sort()) {
+          walk(path.join(p, entry));
+        }
+      } else {
+        hash.update(`${p}:${Math.trunc(st.mtimeMs)}:${st.size}\n`);
+      }
+    };
+    for (const t of targets) walk(t);
+    process.stdout.write(hash.digest("hex"));
+  '
+}
+
+cleanup_on_exit() {
+  rm -f "$DIR/logs/iniciar.pid"
+  if [ -n "${NEXT_CHILD_PID:-}" ] && kill -0 "$NEXT_CHILD_PID" 2>/dev/null; then
+    kill -TERM "$NEXT_CHILD_PID" 2>/dev/null || true
+  fi
+}
+
 echo ""
 echo "=========================================================="
 echo "   🚀 INICIANDO ATENDEAI — MODO AUTÔNOMO LOCAL"
 echo "=========================================================="
 echo ""
 
-# 1. Garante que .env.local existe
-if [ ! -f "$DIR/.env.local" ]; then
-  echo "⚙️ Configurando .env.local..."
-  if [ -f "$DIR/.env.example" ]; then
-    cp "$DIR/.env.example" "$DIR/.env.local"
+# 1. Garante .env.local e exibe licença deste computador
+if [ ! -f "$DIR/.env.local" ] && [ -f "$DIR/.env.example" ]; then
+  echo "⚙️  Configurando .env.local..."
+  cp "$DIR/.env.example" "$DIR/.env.local"
+fi
+
+node "$DIR/scripts/verificar-licenca.mjs" || true
+
+# 2. Instância única: encerra graciosamente qualquer execução anterior
+echo "🧹 [1/5] Verificando instâncias anteriores..."
+stop_pid_file "$DIR/logs/iniciar.pid"
+stop_pid_file "$DIR/logs/gateway.supervisor.pid"
+stop_pid_file "$DIR/logs/worker.supervisor.pid"
+stop_pid_file "$DIR/logs/caffeinate.pid"
+
+for pat in "node.*gateway\.js" "node.*scripts/worker\.mjs" "next-server" "next.*(dev|start)" "\.next/standalone/server\.js"; do
+  pkill -TERM -f "$pat" 2>/dev/null || true
+done
+sleep 0.5
+for port in 3000 5006; do
+  pids="$(lsof -ti :"$port" 2>/dev/null || true)"
+  if [ -n "$pids" ]; then
+    echo "$pids" | xargs kill -TERM 2>/dev/null || true
+    sleep 0.4
+    pids="$(lsof -ti :"$port" 2>/dev/null || true)"
+    if [ -n "$pids" ]; then
+      echo "$pids" | xargs kill -KILL 2>/dev/null || true
+    fi
+  fi
+done
+
+echo "$$" > "$DIR/logs/iniciar.pid"
+trap cleanup_on_exit EXIT INT TERM
+
+# 3. Garante Docker Desktop e Supabase local prontos ANTES de subir o site
+echo "🐳 [2/5] Verificando Docker Desktop e banco local..."
+if command -v docker >/dev/null 2>&1 && ! docker info >/dev/null 2>&1; then
+  echo "   Iniciando Docker Desktop (aguardando motor ficar verde)..."
+  docker desktop start >/dev/null 2>&1 || open -a Docker 2>/dev/null || true
+  docker_ok=0
+  for i in $(seq 1 30); do
+    if docker info >/dev/null 2>&1; then
+      docker_ok=1
+      break
+    fi
+    if [ $((i % 5)) -eq 0 ]; then
+      echo "   ⏳ Aguardando Docker Desktop responder (${i}s/90s)..."
+    fi
+    sleep 3
+  done
+  if [ "$docker_ok" != "1" ]; then
+    echo ""
+    echo "❌ O Docker Desktop não respondeu após 90 segundos."
+    echo "👉 Abra o app Docker Desktop no Mac, confirme que o ícone ficou verde (Engine running) e rode ./iniciar.sh novamente."
+    exit 1
   fi
 fi
 
-# 1b. Exibe status da licença deste computador
-node "$DIR/scripts/verificar-licenca.mjs" || true
+if ! port_open "127.0.0.1" 44321 || ! port_open "127.0.0.1" 44322; then
+  echo "🐘 Subindo Supabase local (portas 44321 e 44322)..."
+  if ! npx supabase start > "$DIR/logs/supabase.log" 2>&1; then
+    echo ""
+    echo "❌ Falha ao iniciar o Supabase local. Últimas linhas de logs/supabase.log:"
+    tail -n 25 "$DIR/logs/supabase.log" || true
+    exit 1
+  fi
+  if ! port_open "127.0.0.1" 44321 || ! port_open "127.0.0.1" 44322; then
+    echo "❌ Supabase iniciou mas as portas 44321/44322 não responderam. Confira logs/supabase.log."
+    exit 1
+  fi
+fi
+echo "✅ Banco Supabase ONLINE (127.0.0.1:44321 e 44322)"
 
-# 2. Garante Docker Desktop ativo no macOS e inicia Supabase local
-if command -v docker >/dev/null 2>&1 && ! docker info >/dev/null 2>&1; then
-  echo "🐳 Iniciando Docker Desktop..."
-  docker desktop start >/dev/null 2>&1 || open -a Docker 2>/dev/null || true
-  for _i in $(seq 1 30); do
-    if docker info >/dev/null 2>&1; then
-      break
-    fi
-    sleep 2
-  done
+# 4. Prepara build de produção (rápido e sem recompilar por tela) ou modo --dev
+if [ "$DEV_MODE" = "0" ]; then
+  CURRENT_HASH="$(compute_build_hash)"
+  SAVED_HASH=""
+  if [ -f "$DIR/.next/.atendeai-build-hash" ]; then
+    SAVED_HASH="$(cat "$DIR/.next/.atendeai-build-hash" 2>/dev/null || true)"
+  fi
+
+  if [ "$FORCE_REBUILD" = "1" ] || [ ! -f "$DIR/.next/BUILD_ID" ] || [ "$CURRENT_HASH" != "$SAVED_HASH" ]; then
+    echo "🏗️  [3/5] Compilando versão rápida de produção (feita apenas quando há alteração no código)..."
+    rm -rf "$DIR/.next"
+    npm run build
+    printf '%s' "$CURRENT_HASH" > "$DIR/.next/.atendeai-build-hash"
+  else
+    echo "⚡ [3/5] Build de produção em dia — pulando recompilação!"
+  fi
+else
+  echo "🛠️  [3/5] Modo desenvolvimento (--dev): limpando cache antigo do Turbopack..."
+  rm -rf "$DIR/.next/dev/cache" "$DIR/.next/dev/lock"
 fi
 
-if ! npx supabase status >/dev/null 2>&1; then
-  echo "🐘 Iniciando banco de dados e pgvector local (Supabase)..."
-  npx supabase start >/dev/null 2>&1 || true
-fi
-
-# 3. Limpa processos antigos e locks órfãos
-echo "🧹 [1/4] Liberando portas 3000, 5006 e encerrando workers antigos..."
-if [ -f "$DIR/logs/gateway.supervisor.pid" ]; then
-  kill -9 "$(cat "$DIR/logs/gateway.supervisor.pid")" 2>/dev/null || true
-  rm -f "$DIR/logs/gateway.supervisor.pid"
-fi
-if [ -f "$DIR/logs/worker.supervisor.pid" ]; then
-  kill -9 "$(cat "$DIR/logs/worker.supervisor.pid")" 2>/dev/null || true
-  rm -f "$DIR/logs/worker.supervisor.pid"
-fi
-if [ -f "$DIR/logs/caffeinate.pid" ]; then
-  kill -9 "$(cat "$DIR/logs/caffeinate.pid")" 2>/dev/null || true
-  rm -f "$DIR/logs/caffeinate.pid"
-fi
-lsof -ti :3000 -ti :5006 | xargs kill -9 2>/dev/null || true
-pkill -f "node.*gateway.js" 2>/dev/null || true
-pkill -f "node.*scripts/worker.mjs" 2>/dev/null || true
-rm -f "$DIR/.next/dev/lock"
-sleep 1
-
-# 3b. Mantém o Mac acordado (evita desconexão do WhatsApp durante operação 24/7)
+# 5. Inicia caffeinate, Gateway WhatsApp e Worker
 if [ "${ATENDEAI_NO_SLEEP:-1}" = "1" ] && command -v caffeinate >/dev/null 2>&1; then
   nohup caffeinate -dims </dev/null >/dev/null 2>&1 &
   CAF_PID=$!
   echo "$CAF_PID" > "$DIR/logs/caffeinate.pid"
   disown -h "$CAF_PID" 2>/dev/null || disown "$CAF_PID" 2>/dev/null || true
-  echo "☕ Modo 24/7 ativo: caffeinate impedindo suspensão do Mac."
 fi
 
-# 4. Inicia Gateway do WhatsApp com supervisor (auto-restart em caso de queda)
-echo "📱 [2/4] Iniciando Gateway do WhatsApp (porta 5006) com auto-restart..."
+echo "📱 [4/5] Iniciando Gateway WhatsApp (5006) e Worker (logs/worker.log)..."
 nohup bash -c '
   while true; do
     node "'"$DIR"'/whatsapp-gateway/gateway.js" >> "'"$DIR"'/logs/gateway.log" 2>&1 || true
@@ -80,8 +212,6 @@ GW_SUP_PID=$!
 echo "$GW_SUP_PID" > "$DIR/logs/gateway.supervisor.pid"
 disown -h "$GW_SUP_PID" 2>/dev/null || disown "$GW_SUP_PID" 2>/dev/null || true
 
-# 5. Inicia Worker de Automações & RAG com supervisor (auto-restart em caso de queda)
-echo "⚙️  [3/4] Iniciando Worker de Automações & RAG Local com auto-restart..."
 nohup bash -c '
   cd "'"$DIR"'"
   while true; do
@@ -93,18 +223,14 @@ WK_SUP_PID=$!
 echo "$WK_SUP_PID" > "$DIR/logs/worker.supervisor.pid"
 disown -h "$WK_SUP_PID" 2>/dev/null || disown "$WK_SUP_PID" 2>/dev/null || true
 
-# 6. Aguarda o gateway responder
-sleep 2
-if curl -s http://127.0.0.1:5006/status > /dev/null 2>&1; then
-  echo "✅ WhatsApp Gateway ONLINE (porta 5006)"
-else
-  echo "⚠️ WhatsApp Gateway iniciando em segundo plano..."
-fi
-
-# 7. Abre o navegador automaticamente (pula se passar --headless, usado no autostart)
-if [ "${1:-}" != "--headless" ] && [ "${ATENDEAI_HEADLESS:-0}" != "1" ]; then
+if [ "$HEADLESS" != "1" ]; then
   (
-    sleep 4
+    for _ in $(seq 1 30); do
+      if port_open "127.0.0.1" 3000; then
+        break
+      fi
+      sleep 0.5
+    done
     if command -v open >/dev/null 2>&1; then
       open "http://localhost:3000"
     elif command -v xdg-open >/dev/null 2>&1; then
@@ -113,10 +239,10 @@ if [ "${1:-}" != "--headless" ] && [ "${ATENDEAI_HEADLESS:-0}" != "1" ]; then
   ) &
 fi
 
-echo "🌐 [4/4] Iniciando o Servidor Web Next.js (porta 3000)..."
+echo "🌐 [5/5] Subindo Servidor Web na porta 3000..."
 echo ""
 echo "=========================================================="
-echo "  TUDO PRONTO! SERVIÇOS AUTÔNOMOS NO AR:"
+echo "  TUDO PRONTO! SERVIÇOS NO AR:"
 echo "  👉 Painel Web:          http://localhost:3000"
 echo "  👉 WhatsApp Gateway:    http://127.0.0.1:5006"
 echo "  👉 Worker Automações:   logs/worker.log"
@@ -124,10 +250,41 @@ echo "  👉 Para encerrar tudo: ./parar.sh"
 echo "=========================================================="
 echo ""
 
-trap 'exit 0' INT TERM
-while true; do
-  rm -f "$DIR/.next/dev/lock"
-  npm run dev || true
-  echo "⚠️ Servidor Web Next.js encerrado — reiniciando em 2s..."
-  sleep 2
-done
+if [ "$DEV_MODE" = "1" ]; then
+  while true; do
+    rm -f "$DIR/.next/dev/lock"
+    npm run dev &
+    NEXT_CHILD_PID=$!
+    wait "$NEXT_CHILD_PID" || true
+    echo "⚠️  Servidor Web dev encerrado — reiniciando em 2s..."
+    sleep 2
+  done
+else
+  # Carrega .env e .env.local para o servidor standalone de produção
+  set -a
+  [ -f "$DIR/.env" ] && source "$DIR/.env"
+  [ -f "$DIR/.env.local" ] && source "$DIR/.env.local"
+  set +a
+
+  if [ -f "$DIR/.next/standalone/server.js" ]; then
+    mkdir -p "$DIR/.next/standalone/.next"
+    rm -rf "$DIR/.next/standalone/.next/static" "$DIR/.next/standalone/public"
+    [ -d "$DIR/.next/static" ] && cp -R "$DIR/.next/static" "$DIR/.next/standalone/.next/static"
+    [ -d "$DIR/public" ] && cp -R "$DIR/public" "$DIR/.next/standalone/public"
+    while true; do
+      PORT=3000 HOSTNAME=0.0.0.0 NODE_ENV=production node "$DIR/.next/standalone/server.js" &
+      NEXT_CHILD_PID=$!
+      wait "$NEXT_CHILD_PID" || true
+      echo "⚠️  Servidor Web encerrado — reiniciando em 2s..."
+      sleep 2
+    done
+  else
+    while true; do
+      NODE_ENV=production npx next start -H 0.0.0.0 -p 3000 &
+      NEXT_CHILD_PID=$!
+      wait "$NEXT_CHILD_PID" || true
+      echo "⚠️  Servidor Web encerrado — reiniciando em 2s..."
+      sleep 2
+    done
+  fi
+fi

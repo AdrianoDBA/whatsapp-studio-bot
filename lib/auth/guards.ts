@@ -1,8 +1,10 @@
 import type { User } from "@supabase/supabase-js";
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { cache } from "react";
 import { logError } from "@/lib/logger";
-import { getOrgBySlug, getUserOrgs } from "@/lib/orgs/queries";
+import { getUserOrgs } from "@/lib/orgs/queries";
+import { hasSupabaseAuthCookie } from "@/lib/supabase/fetch-fast";
 import { createClient } from "@/lib/supabase/server";
 import type { Database } from "@/types/supabase";
 
@@ -12,10 +14,13 @@ type OrgRole = Database["public"]["Enums"]["org_role"];
  * `cache()` faz a resposta ser reaproveitada dentro da MESMA requisição.
  * Sem isso, uma única navegação perguntava "quem é essa pessoa?" pro Supabase
  * três vezes (porteiro, layout e página) — três idas na rede pra saber a mesma
- * coisa. Só funciona com argumentos simples (texto, número), por isso
- * `requireOrgMember` (que recebe um objeto) fica de fora.
+ * coisa.
  */
 export const requireUser = cache(async function requireUser(): Promise<User> {
+  const cookieStore = await cookies();
+  if (!hasSupabaseAuthCookie(cookieStore.getAll())) {
+    redirect("/login");
+  }
   const supabase = await createClient();
   const {
     data: { user },
@@ -25,6 +30,10 @@ export const requireUser = cache(async function requireUser(): Promise<User> {
 });
 
 export const getCurrentUser = cache(async function getCurrentUser(): Promise<User | null> {
+  const cookieStore = await cookies();
+  if (!hasSupabaseAuthCookie(cookieStore.getAll())) {
+    return null;
+  }
   const supabase = await createClient();
   const {
     data: { user },
@@ -34,10 +43,11 @@ export const getCurrentUser = cache(async function getCurrentUser(): Promise<Use
 
 export async function requireOrgMember(opts: { orgSlug: string }) {
   const user = await requireUser();
-  const membership = await getOrgBySlug(opts.orgSlug, user.id);
+  // Reuse per-request cached getUserOrgs(user.id) so layout + guards share one DB round-trip.
+  const allOrgs = await getUserOrgs(user.id);
+  const membership = allOrgs.find((m) => m.organization.slug === opts.orgSlug);
 
   if (!membership) {
-    const allOrgs = await getUserOrgs(user.id);
     if (allOrgs.length === 0) redirect("/onboarding");
     redirect(`/app/${allOrgs[0]!.organization.slug}/dashboard`);
   }

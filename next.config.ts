@@ -36,8 +36,11 @@ const CSP_DIRECTIVES = [
     "connect-src 'self'",
     "https://*.supabase.co",
     "wss://*.supabase.co",
-    // Supabase self-hosted / rodando na sua máquina:
-    ...(IS_PROD ? [] : ["http://127.0.0.1:*", "http://localhost:*", "ws://127.0.0.1:*"]),
+    // Supabase self-hosted / rodando na sua máquina (inclusive em `next start` local):
+    "http://127.0.0.1:*",
+    "http://localhost:*",
+    "ws://127.0.0.1:*",
+    "ws://localhost:*",
     "https://api.anthropic.com",
     "https://api.openai.com",
   ].join(" "),
@@ -80,7 +83,13 @@ const nextConfig: NextConfig = {
    * lib/knowledge/extract/pdf.ts — e é o ÚNICO arquivo do projeto que importa
    * ele, justamente pra o plano B (tirar PDF da lista) ser barato.
    */
-  serverExternalPackages: ["pg", "unpdf", "mammoth", "@huggingface/transformers", "onnxruntime-node"],
+  serverExternalPackages: [
+    "pg",
+    "unpdf",
+    "mammoth",
+    "@huggingface/transformers",
+    "onnxruntime-node",
+  ],
   images: {
     remotePatterns: [
       { protocol: "https", hostname: "**.supabase.co" },

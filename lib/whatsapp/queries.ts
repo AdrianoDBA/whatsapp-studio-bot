@@ -23,7 +23,7 @@ async function syncGatewayStatusIfNeeded(
       method: "GET",
       headers: { "Content-Type": "application/json" },
       cache: "no-store",
-      signal: AbortSignal.timeout(1200),
+      signal: AbortSignal.timeout(350),
     });
 
     if (res.ok) {
@@ -54,7 +54,10 @@ async function syncGatewayStatusIfNeeded(
   return row;
 }
 
-export async function listWhatsAppInstances(orgId: string): Promise<WhatsAppInstance[]> {
+export async function listWhatsAppInstances(
+  orgId: string,
+  opts?: { skipGatewaySync?: boolean },
+): Promise<WhatsAppInstance[]> {
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("whatsapp_instances")
@@ -68,6 +71,10 @@ export async function listWhatsAppInstances(orgId: string): Promise<WhatsAppInst
   }
 
   const rows = (data ?? []) as WhatsAppInstance[];
+  if (opts?.skipGatewaySync) {
+    return rows;
+  }
+
   if (rows.length === 0) {
     const synced = await syncGatewayStatusIfNeeded(supabase, orgId, null);
     return synced ? [synced] : [];

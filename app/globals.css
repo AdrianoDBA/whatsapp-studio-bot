@@ -50,6 +50,8 @@
 }
 
 :root {
+  --font-sans: "Geist", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Inter, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
   --background: oklch(0.99 0 0);
   --foreground: oklch(0.05 0 0);
   --card: oklch(0.94 0 0);

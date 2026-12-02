@@ -11,6 +11,8 @@ export type OrgMembership = {
     slug: string;
     name: string;
     logo_url: string | null;
+    created_by: string | null;
+    created_at: string;
   };
 };
 
@@ -24,7 +26,9 @@ export const getUserOrgs = cache(async function getUserOrgs(
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("memberships")
-    .select("organization_id, role, organization:organizations(id, slug, name, logo_url)")
+    .select(
+      "organization_id, role, organization:organizations!inner(id, slug, name, logo_url, created_by, created_at)",
+    )
     .eq("user_id", userId);
 
   if (error) throw error;

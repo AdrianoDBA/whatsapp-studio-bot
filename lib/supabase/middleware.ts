@@ -2,19 +2,24 @@ import { createServerClient } from "@supabase/ssr";
 import { type NextRequest, NextResponse } from "next/server";
 import { supabaseAnonKey, supabaseUrl } from "@/lib/env";
 import type { Database } from "@/types/supabase";
+import { createFastFailFetch, hasSupabaseAuthCookie } from "./fetch-fast";
 
 const IS_PROD = process.env.NODE_ENV === "production";
 
 export async function updateSession(request: NextRequest) {
   let supabaseResponse = NextResponse.next({ request });
 
+  // Fast-path: without any Supabase auth cookie there is no session to refresh.
+  if (!hasSupabaseAuthCookie(request.cookies.getAll())) {
+    return { supabaseResponse, user: null };
+  }
+
+  const isHttps =
+    request.nextUrl.protocol === "https:" || request.headers.get("x-forwarded-proto") === "https";
+
   const supabase = createServerClient<Database>(supabaseUrl(), supabaseAnonKey(), {
     global: {
-      fetch: async (input, init) => {
-        const timeout = AbortSignal.timeout(4000);
-        const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
-        return fetch(input, { ...init, signal });
-      },
+      fetch: createFastFailFetch(2500),
     },
     cookies: {
       getAll() {
@@ -26,17 +31,16 @@ export async function updateSession(request: NextRequest) {
         }
         supabaseResponse = NextResponse.next({ request });
         for (const { name, value, options } of cookiesToSet) {
-          // M-3: força secure + sameSite=Lax em prod, mesmo que Supabase
-          // SSR não passe explicit. Em dev (localhost) mantém defaults
-          // (secure=false) pra não quebrar HTTP local.
-          const hardened = IS_PROD
-            ? {
-                ...options,
-                secure: true,
-                sameSite: options?.sameSite ?? "lax",
-                httpOnly: options?.httpOnly ?? true,
-              }
-            : options;
+          // Only set `secure: true` under HTTPS so `next start` on http://localhost works cleanly.
+          const hardened =
+            IS_PROD && isHttps
+              ? {
+                  ...options,
+                  secure: true,
+                  sameSite: options?.sameSite ?? "lax",
+                  httpOnly: options?.httpOnly ?? true,
+                }
+              : options;
           supabaseResponse.cookies.set(name, value, hardened);
         }
       },

@@ -45,7 +45,7 @@ export default async function DashboardPage({ params }: Props) {
   ] = await Promise.all([
     supabase.from("profiles").select("full_name").eq("id", user.id).maybeSingle(),
     getDadosDoInicio({ orgId: org.id, orgSlug, administra, ehDonoDaPlataforma }),
-    listWhatsAppInstances(org.id),
+    listWhatsAppInstances(org.id, { skipGatewaySync: true }),
     supabase.rpc("get_daily_ai_requests", { _organization_id: org.id }),
     supabase
       .from("whatsapp_conversations")
@@ -264,7 +264,10 @@ export default async function DashboardPage({ params }: Props) {
             ) : (
               <>
                 {(upcomingAppointments ?? []).map((ap) => (
-                  <div key={ap.id} className="flex items-center justify-between gap-3 px-4 py-3 text-xs">
+                  <div
+                    key={ap.id}
+                    className="flex items-center justify-between gap-3 px-4 py-3 text-xs"
+                  >
                     <div className="min-w-0">
                       <p className="font-medium truncate">{ap.client_name}</p>
                       <p className="text-muted-foreground truncate">{ap.service_name}</p>
@@ -275,7 +278,10 @@ export default async function DashboardPage({ params }: Props) {
                   </div>
                 ))}
                 {(recentRecords ?? []).map((rec) => (
-                  <div key={rec.id} className="flex items-center justify-between gap-3 px-4 py-3 text-xs">
+                  <div
+                    key={rec.id}
+                    className="flex items-center justify-between gap-3 px-4 py-3 text-xs"
+                  >
                     <div className="min-w-0">
                       <p className="font-medium truncate">{rec.title}</p>
                       <p className="text-muted-foreground truncate">
