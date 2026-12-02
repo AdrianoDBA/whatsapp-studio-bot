@@ -23,6 +23,31 @@ stop_pid_file() {
   kill -KILL "$pid" 2>/dev/null || true
 }
 
+free_port_safely() {
+  local port="$1"
+  local pids pid cmd
+  pids="$(lsof -nP -iTCP:"$port" -sTCP:LISTEN -t 2>/dev/null || true)"
+  [ -z "$pids" ] && return 0
+  for pid in $pids; do
+    cmd="$(ps -p "$pid" -o comm= 2>/dev/null || true)"
+    case "$cmd" in
+      *node*|*next*|*tsx*|*npm*)
+        kill -TERM "$pid" 2>/dev/null || true
+        ;;
+    esac
+  done
+  sleep 0.4
+  pids="$(lsof -nP -iTCP:"$port" -sTCP:LISTEN -t 2>/dev/null || true)"
+  for pid in $pids; do
+    cmd="$(ps -p "$pid" -o comm= 2>/dev/null || true)"
+    case "$cmd" in
+      *node*|*next*|*tsx*|*npm*)
+        kill -KILL "$pid" 2>/dev/null || true
+        ;;
+    esac
+  done
+}
+
 stop_pattern() {
   local pattern="$1"
   pkill -TERM -f "$pattern" 2>/dev/null || true
@@ -49,15 +74,7 @@ stop_pattern "next.*(dev|start)"
 stop_pattern "\.next/standalone/server\.js"
 
 for port in 3000 5006; do
-  pids="$(lsof -ti :"$port" 2>/dev/null || true)"
-  if [ -n "$pids" ]; then
-    echo "$pids" | xargs kill -TERM 2>/dev/null || true
-    sleep 0.6
-    pids="$(lsof -ti :"$port" 2>/dev/null || true)"
-    if [ -n "$pids" ]; then
-      echo "$pids" | xargs kill -KILL 2>/dev/null || true
-    fi
-  fi
+  free_port_safely "$port"
 done
 
 echo "✅ Todos os serviços (Site, Gateway WhatsApp e Worker) foram desligados com sucesso."

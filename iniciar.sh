@@ -42,6 +42,31 @@ stop_pid_file() {
   kill -KILL "$pid" 2>/dev/null || true
 }
 
+free_port_safely() {
+  local port="$1"
+  local pids pid cmd
+  pids="$(lsof -nP -iTCP:"$port" -sTCP:LISTEN -t 2>/dev/null || true)"
+  [ -z "$pids" ] && return 0
+  for pid in $pids; do
+    cmd="$(ps -p "$pid" -o comm= 2>/dev/null || true)"
+    case "$cmd" in
+      *node*|*next*|*tsx*|*npm*)
+        kill -TERM "$pid" 2>/dev/null || true
+        ;;
+    esac
+  done
+  sleep 0.4
+  pids="$(lsof -nP -iTCP:"$port" -sTCP:LISTEN -t 2>/dev/null || true)"
+  for pid in $pids; do
+    cmd="$(ps -p "$pid" -o comm= 2>/dev/null || true)"
+    case "$cmd" in
+      *node*|*next*|*tsx*|*npm*)
+        kill -KILL "$pid" 2>/dev/null || true
+        ;;
+    esac
+  done
+}
+
 port_open() {
   local host="$1"
   local port="$2"
@@ -119,15 +144,7 @@ for pat in "node.*gateway\.js" "node.*scripts/worker\.mjs" "next-server" "next.*
 done
 sleep 0.5
 for port in 3000 5006; do
-  pids="$(lsof -ti :"$port" 2>/dev/null || true)"
-  if [ -n "$pids" ]; then
-    echo "$pids" | xargs kill -TERM 2>/dev/null || true
-    sleep 0.4
-    pids="$(lsof -ti :"$port" 2>/dev/null || true)"
-    if [ -n "$pids" ]; then
-      echo "$pids" | xargs kill -KILL 2>/dev/null || true
-    fi
-  fi
+  free_port_safely "$port"
 done
 
 echo "$$" > "$DIR/logs/iniciar.pid"
@@ -136,8 +153,19 @@ trap cleanup_on_exit EXIT INT TERM
 # 3. Garante Docker Desktop e Supabase local prontos ANTES de subir o site
 echo "🐳 [2/5] Verificando Docker Desktop e banco local..."
 if command -v docker >/dev/null 2>&1 && ! docker info >/dev/null 2>&1; then
-  echo "   Iniciando Docker Desktop (aguardando motor ficar verde)..."
-  docker desktop start >/dev/null 2>&1 || open -a Docker 2>/dev/null || true
+  if pgrep -f "Docker Desktop" >/dev/null 2>&1 && ! pgrep -f "com\.docker\.backend" >/dev/null 2>&1; then
+    echo "   ⚠️ Docker Desktop estava travado em segundo plano (sem motor). Reiniciando app..."
+    osascript -e 'quit app "Docker Desktop"' 2>/dev/null || pkill -TERM -f "Docker Desktop" 2>/dev/null || true
+    for _wait in 1 2 3 4 5; do
+      pgrep -f "Docker Desktop" >/dev/null 2>&1 || break
+      sleep 1
+    done
+    sleep 2
+    open -a Docker 2>/dev/null || true
+  else
+    echo "   Iniciando Docker Desktop (aguardando motor ficar verde)..."
+    docker desktop start >/dev/null 2>&1 || open -a Docker 2>/dev/null || true
+  fi
   docker_ok=0
   for i in $(seq 1 30); do
     if docker info >/dev/null 2>&1; then
@@ -145,7 +173,7 @@ if command -v docker >/dev/null 2>&1 && ! docker info >/dev/null 2>&1; then
       break
     fi
     if [ $((i % 5)) -eq 0 ]; then
-      echo "   ⏳ Aguardando Docker Desktop responder (${i}s/90s)..."
+      echo "   ⏳ Aguardando Docker Desktop responder ($((i * 3))s/90s)..."
     fi
     sleep 3
   done
@@ -159,7 +187,7 @@ fi
 
 if ! port_open "127.0.0.1" 44321 || ! port_open "127.0.0.1" 44322; then
   echo "🐘 Subindo Supabase local (portas 44321 e 44322)..."
-  if ! npx supabase start > "$DIR/logs/supabase.log" 2>&1; then
+  if ! env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy -u ALL_PROXY -u all_proxy npx supabase start > "$DIR/logs/supabase.log" 2>&1; then
     echo ""
     echo "❌ Falha ao iniciar o Supabase local. Últimas linhas de logs/supabase.log:"
     tail -n 25 "$DIR/logs/supabase.log" || true
@@ -171,6 +199,23 @@ if ! port_open "127.0.0.1" 44321 || ! port_open "127.0.0.1" 44322; then
   fi
 fi
 echo "✅ Banco Supabase ONLINE (127.0.0.1:44321 e 44322)"
+
+if port_open "127.0.0.1" 3000; then
+  docker_holders=""
+  if command -v docker >/dev/null 2>&1; then
+    docker_holders="$(docker ps --filter "publish=3000" --format "{{.Names}}" 2>/dev/null | tr '\n' ' ' | sed 's/ *$//')"
+  fi
+  echo ""
+  if [ -n "$docker_holders" ]; then
+    echo "❌ A porta 3000 já está ocupada pelo container Docker: $docker_holders"
+    echo "👉 Para liberar a porta 3000 sem apagar o container, rode:"
+    echo "   docker stop $docker_holders && docker update --restart=no $docker_holders"
+  else
+    echo "❌ A porta 3000 já está ocupada por outro processo:"
+    lsof -nP -iTCP:3000 -sTCP:LISTEN 2>/dev/null || true
+  fi
+  exit 1
+fi
 
 # 4. Prepara build de produção (rápido e sem recompilar por tela) ou modo --dev
 if [ "$DEV_MODE" = "0" ]; then
