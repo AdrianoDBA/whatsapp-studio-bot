@@ -9,7 +9,7 @@ export type ResolvedContactRow = {
   phone: string;
   name: string;
   nickname: string | null;
-  category: "familiar" | "amigo" | "cliente_vip" | "cliente" | "outro";
+  category: "familiar" | "colega" | "amigo" | "cliente_vip" | "cliente" | "outro";
   relationship_label: string | null;
   bot_mode: "pessoal" | "avisar_dono" | "silencioso" | "comercial";
   birthday: string | null;
@@ -109,19 +109,34 @@ export async function resolveContactByPhone(
   pool: pg.Pool,
   organizationId: string,
   contactPhone: string,
+  fallbackPhoneOrJid?: string | null,
 ): Promise<ResolvedContactRow | null> {
-  const normalized = normalizeBrazilianPhone(contactPhone);
-  if (normalized.length < 8) return null;
-  const last8 = normalized.slice(-8);
+  const candidates: string[] = [];
+  for (const raw of [contactPhone, fallbackPhoneOrJid]) {
+    if (!raw) continue;
+    const base = raw.split("@")[0]?.split(":")[0] || raw;
+    const normalized = normalizeBrazilianPhone(base);
+    if (normalized.length >= 8 && !candidates.includes(normalized)) {
+      candidates.push(normalized);
+    }
+    const digitsOnly = base.replace(/\D/g, "");
+    if (digitsOnly.length >= 8 && !candidates.includes(digitsOnly)) {
+      candidates.push(digitsOnly);
+    }
+  }
+  if (candidates.length === 0) return null;
+
+  const last8List = Array.from(new Set(candidates.map((c) => c.slice(-8))));
+  const primary = candidates[0]!;
 
   const res = await pool.query(
     `SELECT id, phone, name, nickname, category, relationship_label, bot_mode, birthday::text AS birthday, personal_notes
      FROM public.contacts
      WHERE organization_id = $1
-       AND (phone = $2 OR phone_last8 = $3)
-     ORDER BY (phone = $2) DESC, updated_at DESC
+       AND (phone = ANY($2::text[]) OR phone_last8 = ANY($3::text[]))
+     ORDER BY (phone = $4) DESC, (phone = ANY($2::text[])) DESC, updated_at DESC
      LIMIT 1`,
-    [organizationId, normalized, last8],
+    [organizationId, candidates, last8List, primary],
   );
 
   return (res.rows[0] as ResolvedContactRow | undefined) ?? null;
@@ -131,10 +146,10 @@ export async function resolveContactByPhone(
  * Pure privacy-filtered builder combining quick status, local appointments, and optional .ics events.
  * Strictly enforces:
  * - `familiar`: current status, sanitized commitment title/category (never client PII), next free time, upcoming sanitized items.
- * - `amigo`: ONLY current busy/free status and next free time (never commitment titles or categories).
+ * - `amigo` / `colega`: ONLY current busy/free status and next free time (never commitment titles or categories).
  */
 export function buildOwnerScheduleSnapshot(params: {
-  audience: "familiar" | "amigo";
+  audience: "familiar" | "amigo" | "colega";
   settings: Partial<OwnerPersonalSettingsRow> | null;
   appointments: LocalAppointmentLite[];
   icsEvents: IcsDayEvent[];
@@ -188,7 +203,7 @@ export function buildOwnerScheduleSnapshot(params: {
           ? minutesToHm(activeBlock.endMin)
           : null;
 
-    if (params.audience === "amigo") {
+    if (params.audience === "amigo" || params.audience === "colega") {
       return {
         status_agora: busyNow ? "ocupado" : "livre",
         detalhe_status: busyNow
@@ -213,7 +228,7 @@ export function buildOwnerScheduleSnapshot(params: {
   const busyNow = Boolean(activeBlock);
   const freeAt = activeBlock ? minutesToHm(activeBlock.endMin) : "Agora";
 
-  if (params.audience === "amigo") {
+  if (params.audience === "amigo" || params.audience === "colega") {
     return {
       status_agora: busyNow ? "ocupado" : "livre",
       detalhe_status: busyNow
@@ -241,6 +256,113 @@ export function buildOwnerScheduleSnapshot(params: {
   };
 }
 
+export type RelationshipBehaviorProfile =
+  | "mae"
+  | "esposa"
+  | "filho"
+  | "irmao"
+  | "colega"
+  | "familiar"
+  | "amigo";
+
+function normalizeRelationText(raw: string): string {
+  return raw
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLowerCase()
+    .trim();
+}
+
+export function resolveRelationshipBehavior(
+  contact: ResolvedContactRow,
+  ownerName: string,
+): {
+  profile: RelationshipBehaviorProfile;
+  label: string;
+  guidelines: string[];
+} {
+  const hint = normalizeRelationText(
+    `${contact.relationship_label ?? ""} ${contact.nickname ?? ""}`,
+  );
+
+  if (contact.category === "familiar" || contact.category === "outro") {
+    if (/\b(mae|mamae|mainha)\b/.test(hint)) {
+      return {
+        profile: "mae",
+        label: "Mãe",
+        guidelines: [
+          `Trate a mãe de ${ownerName} com carinho especial, paciência, respeito e acolhimento tranquilizador.`,
+          `Informe com clareza se ${ownerName} está disponível ou quando fica livre usando a agenda sanitizada acima, pergunte como ela está e anote qualquer recado com \`salvar-registro\`.`,
+          `Se ela demonstrar urgência, preocupação ou pedir para falar com o filho, acione \`solicitar-humano\` imediatamente avisando que é a mãe dele.`,
+        ],
+      };
+    }
+    if (/\b(esposa|mulher|companheira|amor)\b/.test(hint)) {
+      return {
+        profile: "esposa",
+        label: "Esposa",
+        guidelines: [
+          `Prioridade máxima: trate a esposa de ${ownerName} com proximidade, cuidado, clareza e transparência sobre os horários do dia listados acima.`,
+          `Nunca trate como cliente externa nem faça formalidades comerciais; ajude com recados, combinados da casa/família e anote com \`salvar-registro\`.`,
+          `Em qualquer urgência, assunto importante ou pedido para falar com ${ownerName}, acione \`solicitar-humano\` na hora.`,
+        ],
+      };
+    }
+    if (/\b(filho|filha|filhos|filhinho|filhinha)\b/.test(hint)) {
+      return {
+        profile: "filho",
+        label: "Filho(a)",
+        guidelines: [
+          `Trate o(a) filho(a) de ${ownerName} de forma leve, carinhosa, acolhedora e objetiva.`,
+          `Diga de maneira simples se ${ownerName} está ocupado ou que horas fica livre hoje, ajude a anotar o recado com \`salvar-registro\` e acione \`solicitar-humano\` se precisar falar com urgência.`,
+        ],
+      };
+    }
+    if (/\b(irmao|irma|irmaos|mano|mana)\b/.test(hint)) {
+      return {
+        profile: "irmao",
+        label: "Irmão(ã)",
+        guidelines: [
+          `Converse com o(a) irmão(ã) de ${ownerName} em tom descontraído, próximo, amigável e direto, sem formalidades comerciais.`,
+          `Informe quando ${ownerName} fica livre e registre qualquer recado importante com \`salvar-registro\`.`,
+        ],
+      };
+    }
+  }
+
+  if (contact.category === "colega" || /\b(colega|parceir|trabalho|facul|prof)\b/.test(hint)) {
+    return {
+      profile: "colega",
+      label: "Colega",
+      guidelines: [
+        `Trate como colega de ${ownerName}: tom cordial, respeitoso, horizontal e natural (de colega para colega, nunca como atendente tentando vender pacote).`,
+        `Respeite a privacidade de colega: compartilhe apenas se ${ownerName} está livre ou ocupado e a partir de que horas libera, sem detalhar compromissos familiares ou de clientes.`,
+        `Se o colega deixar assunto técnico, acadêmico ou de projeto para ${ownerName} retornar, registre com \`salvar-registro\` (tipo 'anotacao') e avise que ele verá assim que possível.`,
+      ],
+    };
+  }
+
+  if (contact.category === "familiar") {
+    return {
+      profile: "familiar",
+      label: contact.relationship_label?.trim() || "Familiar",
+      guidelines: [
+        `Trate como familiar de ${ownerName}: tom afetuoso, respeitoso e acolhedor.`,
+        `Use a agenda sanitizada acima para informar disponibilidade sem expor dados confidenciais de clientes.`,
+      ],
+    };
+  }
+
+  return {
+    profile: "amigo",
+    label: contact.relationship_label?.trim() || "Amigo(a)",
+    guidelines: [
+      `Trate como amigo(a) de ${ownerName}: tom leve, informal e simpático, sem linguagem comercial.`,
+      `Compartilhe apenas se ${ownerName} está livre ou ocupado e quando libera.`,
+    ],
+  };
+}
+
 export function buildPersonalModePrompt(params: {
   assistantName: string;
   ownerName: string;
@@ -253,6 +375,7 @@ export function buildPersonalModePrompt(params: {
   const rel = params.contact.relationship_label
     ? `${params.contact.category} (${params.contact.relationship_label})`
     : params.contact.category;
+  const behavior = resolveRelationshipBehavior(params.contact, params.ownerName);
   const isBirthdayToday =
     Boolean(params.contact.birthday) &&
     params.contact.birthday?.slice(5, 10) === params.nowInfo.monthDayMmDd;
@@ -286,6 +409,9 @@ export function buildPersonalModePrompt(params: {
     params.schedule.proximos_hoje && params.schedule.proximos_hoje.length > 0
       ? `- Próximos horários de hoje: ${params.schedule.proximos_hoje.map((p) => `${p.horario} (${p.resumo})`).join("; ")}`
       : "",
+    "",
+    `=== TRATAMENTO ESPECÍFICO (${behavior.label.toUpperCase()}) ===`,
+    ...behavior.guidelines.map((g, idx) => `${idx + 1}. ${g}`),
     "",
     "=== COMO VOCÊ DEVE CONVERSAR ===",
     `1. Seja humana, afetuosa, leve e natural como quem conhece ${displayTarget} da vida pessoal de ${params.ownerName}. Use o nome/apelido (${displayTarget}) com simpatia.`,
@@ -346,7 +472,12 @@ export async function loadPersonalReplyContext(params: {
     }),
   ]);
 
-  const audience = params.contact.category === "familiar" ? "familiar" : "amigo";
+  const audience =
+    params.contact.category === "familiar"
+      ? "familiar"
+      : params.contact.category === "colega"
+        ? "colega"
+        : "amigo";
   const schedule = buildOwnerScheduleSnapshot({
     audience,
     settings,

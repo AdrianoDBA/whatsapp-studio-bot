@@ -3,7 +3,7 @@ export type ParsedImportContact = {
   name: string;
   birthday: string | null;
   personalNotes: string | null;
-  suggestedCategory: "familiar" | "amigo" | "cliente_vip" | "cliente" | "outro";
+  suggestedCategory: "familiar" | "colega" | "amigo" | "cliente_vip" | "cliente" | "outro";
 };
 
 /**
@@ -39,8 +39,11 @@ function inferCategoryFromHint(hint: string): ParsedImportContact["suggestedCate
   if (/famil|casa|parente|mae|mãe|pai|irm[aã]|espos|marido|filh|ti[oa]|primo|av[oó]/.test(h)) {
     return "familiar";
   }
-  if (/amig|colega|turma|futebol|facul/.test(h)) {
+  if (/amig|turma|futebol/.test(h)) {
     return "amigo";
+  }
+  if (/coleg|trabalho|equipe|facul|escritorio|escritório|parceir/.test(h)) {
+    return "colega";
   }
   if (/vip/.test(h)) {
     return "cliente_vip";

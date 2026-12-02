@@ -124,14 +124,46 @@ describe("lib/whatsapp/routing", () => {
       }),
     ];
 
-    it("never routes personal contacts (family/friend) to specialists", () => {
-      const match = matchDeterministicRule({
-        messageText: "Preciso do boleto e do pix agora",
-        contactCategory: "familia",
-        isPersonalContactMode: true,
-        team,
-      });
-      expect(match).toBeNull();
+    it("never routes personal contacts (family/friend/colleague) to specialists", () => {
+      for (const cat of ["familiar", "familia", "amigo", "colega"]) {
+        const blockedByMode = matchDeterministicRule({
+          messageText: "Preciso do boleto e do pix agora",
+          contactCategory: cat,
+          isPersonalContactMode: true,
+          team,
+        });
+        expect(blockedByMode).toBeNull();
+      }
+
+      const teamWithProtectedCategories: InstanceTeamMember[] = [
+        ...team,
+        makeMember({
+          id: "m-fam",
+          agentId: "agent-fam",
+          agentSlug: "haward",
+          agentName: "Haward",
+          priority: 1,
+          keywords: [],
+          contactCategories: ["familiar", "colega"],
+        }),
+      ];
+
+      expect(
+        matchDeterministicRule({
+          messageText: "Oi",
+          contactCategory: "familiar",
+          isPersonalContactMode: false,
+          team: teamWithProtectedCategories,
+        }),
+      ).toBeNull();
+      expect(
+        matchDeterministicRule({
+          messageText: "Oi",
+          contactCategory: "colega",
+          isPersonalContactMode: false,
+          team: teamWithProtectedCategories,
+        }),
+      ).toBeNull();
     });
 
     it("matches contact category before keywords using priority order", () => {

@@ -186,6 +186,7 @@ export async function POST(req: Request) {
     const body = JSON.parse(rawBody) as Record<string, any>;
 
     let from = "";
+    let resolvedPhoneRaw = "";
     let incomingText = "";
     let sessionId = "default";
     let senderName = "Cliente";
@@ -197,6 +198,7 @@ export async function POST(req: Request) {
     // 1. Baileys Gateway payload
     if (body.from && (body.text || body.message || body.media)) {
       from = String(body.from);
+      resolvedPhoneRaw = body.resolvedPhone ? String(body.resolvedPhone) : "";
       incomingText =
         typeof body.text === "string" ? body.text : body.text?.body || body.message?.body || "";
       sessionId = String(body.sessionId || body.profile || "default");
@@ -245,7 +247,9 @@ export async function POST(req: Request) {
     }
 
     const rawText = incomingText.trim();
-    const contactPhone = normalizeContactPhone(from);
+    const jidPhone = normalizeContactPhone(from);
+    const normalizedResolved = resolvedPhoneRaw ? normalizeContactPhone(resolvedPhoneRaw) : "";
+    const contactPhone = normalizedResolved.length >= 8 ? normalizedResolved : jidPhone;
 
     // Processa em segundo plano com transcrição multimodal, seleção de instância/agente
     // e agrupamento de mensagens picadas (debounce).
@@ -398,6 +402,32 @@ export async function POST(req: Request) {
 
         const cleanText = finalInboundContent.trim() || "[Mensagem recebida]";
 
+        // Upgrade any legacy @lid conversation row seamlessly when real phone is now resolved
+        if (normalizedResolved.length >= 8 && normalizedResolved !== jidPhone) {
+          const [legacyConvRes, existingRealRes] = await Promise.all([
+            pool.query<{ id: string }>(
+              `SELECT id FROM public.whatsapp_conversations
+               WHERE organization_id = $1 AND contact_phone = $2
+               LIMIT 1`,
+              [org.id, jidPhone],
+            ),
+            pool.query<{ id: string }>(
+              `SELECT id FROM public.whatsapp_conversations
+               WHERE organization_id = $1 AND contact_phone = $2
+               LIMIT 1`,
+              [org.id, contactPhone],
+            ),
+          ]);
+          if (legacyConvRes.rows[0] && !existingRealRes.rows[0]) {
+            await pool.query(
+              `UPDATE public.whatsapp_conversations
+               SET contact_phone = $1, updated_at = now()
+               WHERE id = $2`,
+              [contactPhone, legacyConvRes.rows[0].id],
+            );
+          }
+        }
+
         // Capture previous activity timestamp BEFORE updating last_message_at to now()
         const prevConvRes = await pool.query<{ last_message_at: string | null }>(
           `SELECT last_message_at
@@ -473,7 +503,7 @@ export async function POST(req: Request) {
           return;
         }
 
-        const matchedContact = await resolveContactByPhone(pool, org.id, contactPhone);
+        const matchedContact = await resolveContactByPhone(pool, org.id, contactPhone, jidPhone);
         if (matchedContact?.bot_mode === "silencioso") {
           console.log(
             `[webhook/whatsapp] Contato ${matchedContact.name} (${matchedContact.category}) em modo silencioso. Salvo na Inbox.`,
@@ -772,7 +802,10 @@ export async function POST(req: Request) {
                 tools: ["salvar-registro", "consultar-registros", "solicitar-humano"],
               };
               personalMeta = {
-                modo_atendimento: "pessoal_familiar_amigo",
+                modo_atendimento:
+                  matchedContact.category === "colega"
+                    ? "pessoal_colega"
+                    : "pessoal_familiar_amigo",
                 contato_categoria: matchedContact.category,
                 parentesco_relacao: matchedContact.relationship_label,
                 apelido: matchedContact.nickname,
@@ -818,6 +851,14 @@ export async function POST(req: Request) {
                   contato_nome: matchedContact?.name || senderName,
                   contato_jid: from,
                   ...(personalMeta ?? {}),
+                  ...(matchedContact && !isPersonalContactMode
+                    ? {
+                        contato_categoria: matchedContact.category,
+                        parentesco_relacao: matchedContact.relationship_label,
+                        apelido: matchedContact.nickname,
+                        anotacoes_pessoais: matchedContact.personal_notes,
+                      }
+                    : {}),
                   ...(!isPersonalContactMode && effectiveHandoffSummary
                     ? { resumo_transferencia: effectiveHandoffSummary }
                     : {}),

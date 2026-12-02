@@ -157,7 +157,8 @@ function getOrCreateSession(sessionId) {
       authDir: path.join(AUTH_BASE_DIR, sessionId),
       reconnectTimer: null,
       consecutive405: 0,
-      contacts: new Map()
+      contacts: new Map(),
+      lidToPhone: new Map()
     };
     const contactsFile = path.join(SESSIONS[sessionId].authDir, 'contacts-cache.json');
     if (fs.existsSync(contactsFile)) {
@@ -172,14 +173,67 @@ function getOrCreateSession(sessionId) {
   return SESSIONS[sessionId];
 }
 
+function resolvePhoneFromLid(session, lidRaw) {
+  if (!session || !lidRaw) return '';
+  const lidDigits = String(lidRaw).split('@')[0]?.split(':')[0]?.replace(/\D/g, '') || '';
+  if (!lidDigits) return '';
+  const cached = session.lidToPhone?.get(lidDigits);
+  if (cached) return cached;
+  try {
+    const revFile = path.join(session.authDir, `lid-mapping-${lidDigits}_reverse.json`);
+    if (fs.existsSync(revFile)) {
+      const parsed = JSON.parse(fs.readFileSync(revFile, 'utf8'));
+      const digits = String(parsed || '').replace(/\D/g, '');
+      if (digits.length >= 8) {
+        session.lidToPhone?.set(lidDigits, digits);
+        return digits;
+      }
+    }
+  } catch {}
+  return '';
+}
+
+function resolveRealPhoneForMessage(session, msg, remoteJid) {
+  const candidates = [remoteJid, msg?.key?.remoteJidAlt, msg?.key?.senderPn];
+  for (const cand of candidates) {
+    if (typeof cand === 'string' && cand.includes('@s.whatsapp.net')) {
+      const phone = cand.split('@')[0]?.split(':')[0]?.replace(/\D/g, '') || '';
+      if (phone.length >= 8) {
+        if (typeof remoteJid === 'string' && remoteJid.includes('@lid')) {
+          const lidDigits = remoteJid.split('@')[0]?.split(':')[0]?.replace(/\D/g, '') || '';
+          if (lidDigits) session?.lidToPhone?.set(lidDigits, phone);
+        }
+        return phone;
+      }
+    }
+  }
+  if (typeof remoteJid === 'string' && remoteJid.includes('@lid')) {
+    return resolvePhoneFromLid(session, remoteJid);
+  }
+  return '';
+}
+
 function mergeSessionContacts(session, rawContacts) {
   if (!session || !Array.isArray(rawContacts) || rawContacts.length === 0) return;
   let changed = false;
   for (const c of rawContacts) {
     const jid = String(c?.id || c?.jid || '');
-    if (!jid || jid.includes('@g.us') || jid.includes('broadcast') || jid.includes('@lid')) continue;
-    const phone = jid.split('@')[0]?.split(':')[0]?.replace(/\D/g, '') || '';
+    if (!jid || jid.includes('@g.us') || jid.includes('broadcast')) continue;
+    const rawDigits = jid.split('@')[0]?.split(':')[0]?.replace(/\D/g, '') || '';
+    if (jid.includes('@lid')) {
+      const altPhone = String(c?.phoneNumber || c?.pn || '').replace(/\D/g, '');
+      if (rawDigits && altPhone.length >= 8) {
+        session.lidToPhone?.set(rawDigits, altPhone);
+      }
+      continue;
+    }
+    const phone = rawDigits;
     if (phone.length < 8) continue;
+    const lidStr = String(c?.lid || '');
+    const lidDigits = lidStr.split('@')[0]?.split(':')[0]?.replace(/\D/g, '') || '';
+    if (lidDigits) {
+      session.lidToPhone?.set(lidDigits, phone);
+    }
     const name = String(c?.name || c?.verifiedName || c?.notify || '').trim();
     const prev = session.contacts.get(phone);
     if (!prev || (name && prev.name !== name)) {
@@ -440,20 +494,27 @@ async function startSession(profileId) {
           processedMsgIds.delete(oldest);
         }
 
-        const pushName = msg.pushName || (isSelfChat ? 'Você' : 'Cliente');
-        if (pushName && remoteJid.includes('@s.whatsapp.net')) {
-          mergeSessionContacts(session, [{ id: remoteJid, notify: pushName }]);
+        const resolvedPhone = resolveRealPhoneForMessage(session, msg, remoteJid);
+        const contactLid = remoteJid.includes('@lid')
+          ? (remoteJid.split('@')[0]?.split(':')[0]?.replace(/\D/g, '') || '')
+          : '';
+        const cachedContactName = resolvedPhone ? session.contacts.get(resolvedPhone)?.name : '';
+        const pushName = msg.pushName || cachedContactName || (isSelfChat ? 'Você' : 'Cliente');
+        if (msg.pushName && remoteJid.includes('@s.whatsapp.net')) {
+          mergeSessionContacts(session, [{ id: remoteJid, notify: msg.pushName }]);
         }
         if (!checkGatewayLicense()) {
           console.warn('[GATEWAY LICENSE LOCKED] Instalação não licenciada — mensagem ignorada até ativação.');
           continue;
         }
-        console.log(`[GATEWAY INCOMING] Perfil: ${profileId} | De: ${remoteJid} (${pushName}) | Texto: "${text}" | isSelf: ${isSelfChat}`);
+        console.log(`[GATEWAY INCOMING] Perfil: ${profileId} | De: ${remoteJid} | tel: ${resolvedPhone || 'N/A'} (${pushName}) | Texto: "${text}" | isSelf: ${isSelfChat}`);
 
         // Forward to Next.js webhook
         try {
           const bodyStr = JSON.stringify({
             from: remoteJid,
+            resolvedPhone: resolvedPhone || undefined,
+            contactLid: contactLid || undefined,
             name: pushName,
             type: isAudio ? 'audio' : isImage ? 'image' : 'text',
             text: text,
@@ -687,6 +748,14 @@ app.get('/session/:id/contacts', (req, res) => {
     String(a.name || '').localeCompare(String(b.name || ''), 'pt-BR'),
   );
   res.json({ ok: true, total: contacts.length, contacts });
+});
+
+app.get('/session/:id/resolve-lid/:lid', (req, res) => {
+  const sessionId = req.params.id;
+  const session = SESSIONS[sessionId] || getOrCreateSession(sessionId);
+  const lid = String(req.params.lid || '').trim();
+  const phone = resolvePhoneFromLid(session, lid);
+  res.json({ ok: true, lid, phone: phone || null });
 });
 
 app.get('/session/:id/qr', async (req, res) => {

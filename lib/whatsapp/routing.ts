@@ -84,7 +84,7 @@ export function shouldResetSpecialistToEntry(params: {
   return nowMs - prevMs >= inactivityResetHours * 3_600_000;
 }
 
-const PROTECTED_PERSONAL_CATEGORIES = new Set(["familia", "amigo"]);
+const PROTECTED_PERSONAL_CATEGORIES = new Set(["familiar", "familia", "amigo", "colega"]);
 
 function escapeRegExp(literal: string): string {
   return literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

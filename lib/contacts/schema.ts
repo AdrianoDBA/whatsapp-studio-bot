@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export const CONTACT_CATEGORIES = [
   "familiar",
+  "colega",
   "amigo",
   "cliente_vip",
   "cliente",
@@ -31,11 +32,28 @@ export type OwnerQuickStatus = (typeof OWNER_QUICK_STATUSES)[number];
 
 export const CONTACT_CATEGORY_LABELS: Record<ContactCategory, string> = {
   familiar: "Familiar",
+  colega: "Colega",
   amigo: "Amigo",
   cliente_vip: "Cliente VIP",
   cliente: "Cliente",
   outro: "Outro",
 };
+
+export const RELATIONSHIP_PRESETS: ReadonlyArray<{
+  id: string;
+  label: string;
+  category: ContactCategory;
+  relationshipLabel: string;
+  defaultBotMode: ContactBotMode;
+}> = [
+  { id: "mae", label: "Mãe", category: "familiar", relationshipLabel: "Mãe", defaultBotMode: "avisar_dono" },
+  { id: "esposa", label: "Esposa", category: "familiar", relationshipLabel: "Esposa", defaultBotMode: "avisar_dono" },
+  { id: "filho", label: "Filho(a)", category: "familiar", relationshipLabel: "Filho(a)", defaultBotMode: "avisar_dono" },
+  { id: "irmao", label: "Irmão(ã)", category: "familiar", relationshipLabel: "Irmão(ã)", defaultBotMode: "pessoal" },
+  { id: "pai", label: "Pai", category: "familiar", relationshipLabel: "Pai", defaultBotMode: "avisar_dono" },
+  { id: "colega", label: "Colega", category: "colega", relationshipLabel: "Colega", defaultBotMode: "pessoal" },
+  { id: "amigo", label: "Amigo(a)", category: "amigo", relationshipLabel: "Amigo(a)", defaultBotMode: "pessoal" },
+];
 
 export const CONTACT_BOT_MODE_LABELS: Record<ContactBotMode, string> = {
   pessoal: "Modo Pessoal (Caloroso)",

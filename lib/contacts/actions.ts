@@ -305,7 +305,9 @@ export async function importarContatosArquivoAction(
         const category = parsed.data.defaultCategory ?? c.suggestedCategory;
         const botMode =
           parsed.data.defaultBotMode ??
-          (category === "familiar" || category === "amigo" ? "pessoal" : "comercial");
+          (category === "familiar" || category === "colega" || category === "amigo"
+            ? "pessoal"
+            : "comercial");
         return {
           organization_id: org.id,
           phone: c.phone,

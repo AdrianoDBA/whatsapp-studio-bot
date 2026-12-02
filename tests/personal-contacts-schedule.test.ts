@@ -8,6 +8,7 @@ import { parseIcsEventsForDate, validatePublicHttpsUrl } from "@/lib/personal/ic
 import {
   buildOwnerScheduleSnapshot,
   buildPersonalModePrompt,
+  resolveRelationshipBehavior,
   type ResolvedContactRow,
 } from "@/lib/personal/personal-context";
 import { describeWmoWeatherCodePt } from "@/lib/personal/weather";
@@ -205,5 +206,76 @@ describe("Agenda Pessoal, Clima & Regras Estritas de Privacidade", () => {
     expect(prompt).toContain("ANIVERSÁRIO");
     expect(prompt).toContain("Ama falar das plantas");
     expect(prompt).toContain("puxe um papo simpático");
+  });
+
+  it("diferencia corretamente Mãe, Esposa, Filho(a), Irmão(ã) e Colega com privacidade", () => {
+    const csv = [
+      "Name,Given Name,Group Membership,Phone 1 - Value,Notes",
+      '"Carlos Trabalho",Carlos,"* myContacts ::: Trabalho","(34) 98888-1234","Colega de trabalho"',
+    ].join("\n");
+    const parsed = parseGoogleCsvContacts(csv);
+    expect(parsed[0]?.suggestedCategory).toBe("colega");
+
+    const colleagueSnapshot = buildOwnerScheduleSnapshot({
+      audience: "colega",
+      settings: { quick_status: "automatico" },
+      appointments: [
+        {
+          service_name: "Buscar filho na escola",
+          scheduled_time: "14:00:00",
+          duration_minutes: 60,
+          category: "familia",
+          status: "confirmed",
+        },
+      ],
+      icsEvents: [],
+      nowTimeHm: "14:15",
+      nowDateIso: "2026-12-01",
+    });
+    expect(colleagueSnapshot.status_agora).toBe("ocupado");
+    expect(colleagueSnapshot.compromisso_atual).toBeUndefined();
+    expect(colleagueSnapshot.proximos_hoje).toBeUndefined();
+    expect(JSON.stringify(colleagueSnapshot)).not.toContain("Buscar filho");
+
+    const cases: Array<{
+      cat: ResolvedContactRow["category"];
+      rel: string;
+      expectedProfile: string;
+      expectedText: string;
+    }> = [
+      { cat: "familiar", rel: "Mãe", expectedProfile: "mae", expectedText: "mãe de Adriano" },
+      { cat: "familiar", rel: "Esposa", expectedProfile: "esposa", expectedText: "Prioridade máxima" },
+      { cat: "familiar", rel: "Filho(a)", expectedProfile: "filho", expectedText: "filho(a) de Adriano" },
+      { cat: "familiar", rel: "Irmão(ã)", expectedProfile: "irmao", expectedText: "irmão(ã) de Adriano" },
+      { cat: "colega", rel: "Colega", expectedProfile: "colega", expectedText: "privacidade de colega" },
+    ];
+
+    for (const c of cases) {
+      const row: ResolvedContactRow = {
+        id: "id-1",
+        phone: "5534999990001",
+        name: "Teste",
+        nickname: null,
+        category: c.cat,
+        relationship_label: c.rel,
+        bot_mode: "pessoal",
+        birthday: null,
+        personal_notes: null,
+      };
+      const behavior = resolveRelationshipBehavior(row, "Adriano");
+      expect(behavior.profile).toBe(c.expectedProfile);
+
+      const prompt = buildPersonalModePrompt({
+        assistantName: "Penny",
+        ownerName: "Adriano",
+        contact: row,
+        schedule: { status_agora: "livre", detalhe_status: "Livre agora", livre_a_partir_de: "Agora" },
+        weather: null,
+        nowInfo: { dateIso: "2026-12-02", timeHm: "14:00", weekdayPt: "quarta-feira", monthDayMmDd: "12-02" },
+      });
+      expect(prompt).toContain(behavior.label.toUpperCase());
+      expect(prompt).toContain(c.expectedText);
+      expect(prompt).toContain("PROIBIDO oferecer serviços comerciais");
+    }
   });
 });

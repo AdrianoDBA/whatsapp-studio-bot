@@ -352,9 +352,10 @@ export function ConversasClient({
   }
 
   function handleQuickClassify(conv: Conversation, modeKey: string) {
-    const [catRaw, botRaw] = modeKey.split(":");
+    const [catRaw, botRaw, relRaw] = modeKey.split(":");
     const category = (catRaw || "outro") as ContactCategory;
     const botMode = (botRaw || "comercial") as ContactBotMode;
+    const relationshipLabel = relRaw?.trim() || "";
     startTransition(async () => {
       const res = await classificarContatoRapidoAction({
         orgSlug,
@@ -362,6 +363,7 @@ export function ConversasClient({
         name: conv.contact_name || conv.contact_phone,
         category,
         botMode,
+        relationshipLabel,
       });
       if (!res.ok) {
         toast.error(res.error || "Não foi possível classificar o contato.");
@@ -377,13 +379,15 @@ export function ConversasClient({
           name: conv.contact_name || conv.contact_phone,
           nickname: idx >= 0 ? (prev[idx]?.nickname ?? null) : null,
           category,
-          relationship_label: idx >= 0 ? (prev[idx]?.relationship_label ?? null) : null,
+          relationship_label: relationshipLabel || (idx >= 0 ? (prev[idx]?.relationship_label ?? null) : null),
           bot_mode: botMode,
         };
         if (idx >= 0) return prev.map((c, i) => (i === idx ? nextRow : c));
         return [...prev, nextRow];
       });
-      toast.success(`Contato marcado como ${CONTACT_CATEGORY_LABELS[category]}.`);
+      toast.success(
+        `Contato marcado como ${relationshipLabel || CONTACT_CATEGORY_LABELS[category]}.`,
+      );
     });
   }
 
@@ -619,6 +623,7 @@ export function ConversasClient({
                         </p>
                         {matchedContact &&
                           (matchedContact.category === "familiar" ||
+                            matchedContact.category === "colega" ||
                             matchedContact.category === "amigo" ||
                             matchedContact.bot_mode === "silencioso") && (
                             <p className="mt-0.5 text-[10px] font-medium text-rose-600 dark:text-rose-400 truncate">
@@ -756,19 +761,48 @@ export function ConversasClient({
                     <select
                       value={(() => {
                         const mc = findContactForPhone(activeConversation.contact_phone);
-                        return mc ? `${mc.category}:${mc.bot_mode}` : "cliente:comercial";
+                        if (!mc) return "cliente:comercial:";
+                        const rel = (mc.relationship_label ?? "").trim();
+                        const exact = `${mc.category}:${mc.bot_mode}:${rel}`;
+                        const known = new Set([
+                          "cliente:comercial:",
+                          "cliente_vip:comercial:",
+                          "familiar:avisar_dono:Mãe",
+                          "familiar:avisar_dono:Esposa",
+                          "familiar:avisar_dono:Filho(a)",
+                          "familiar:pessoal:Irmão(ã)",
+                          "familiar:pessoal:",
+                          "colega:pessoal:Colega",
+                          "colega:comercial:Colega",
+                          "amigo:pessoal:Amigo",
+                          "familiar:silencioso:",
+                        ]);
+                        if (known.has(exact)) return exact;
+                        if (mc.bot_mode === "silencioso") return "familiar:silencioso:";
+                        if (mc.category === "colega") {
+                          return mc.bot_mode === "comercial"
+                            ? "colega:comercial:Colega"
+                            : "colega:pessoal:Colega";
+                        }
+                        if (mc.category === "amigo") return "amigo:pessoal:Amigo";
+                        if (mc.category === "familiar") return "familiar:pessoal:";
+                        return `${mc.category}:${mc.bot_mode}:`;
                       })()}
                       disabled={isPending}
                       onChange={(e) => handleQuickClassify(activeConversation, e.target.value)}
                       className="h-7 rounded-md border border-input bg-background px-2 text-xs"
                     >
-                      <option value="cliente:comercial">Cliente (Comercial)</option>
-                      <option value="cliente_vip:comercial">Cliente VIP (Comercial)</option>
-                      <option value="familiar:pessoal">Familiar (Modo Pessoal)</option>
-                      <option value="familiar:avisar_dono">Familiar (Pessoal + Avisar)</option>
-                      <option value="familiar:silencioso">Familiar (Silencioso)</option>
-                      <option value="amigo:pessoal">Amigo (Modo Pessoal)</option>
-                      <option value="amigo:silencioso">Amigo (Silencioso)</option>
+                      <option value="cliente:comercial:">Cliente (Comercial)</option>
+                      <option value="cliente_vip:comercial:">Cliente VIP (Comercial)</option>
+                      <option value="familiar:avisar_dono:Mãe">Mãe (Pessoal + Avisar)</option>
+                      <option value="familiar:avisar_dono:Esposa">Esposa (Pessoal + Avisar)</option>
+                      <option value="familiar:avisar_dono:Filho(a)">Filho(a) (Pessoal + Avisar)</option>
+                      <option value="familiar:pessoal:Irmão(ã)">Irmão(ã) (Modo Pessoal)</option>
+                      <option value="familiar:pessoal:">Outro Familiar (Modo Pessoal)</option>
+                      <option value="colega:pessoal:Colega">Colega (Modo Pessoal)</option>
+                      <option value="colega:comercial:Colega">Colega (Equipe Técnica)</option>
+                      <option value="amigo:pessoal:Amigo">Amigo (Modo Pessoal)</option>
+                      <option value="familiar:silencioso:">Silencioso (Não responder)</option>
                     </select>
                     <span className="text-[11px] font-medium text-muted-foreground">Funil:</span>
                     <select

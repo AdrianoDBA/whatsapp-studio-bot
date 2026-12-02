@@ -46,6 +46,7 @@ import {
   OWNER_QUICK_STATUSES,
   type OwnerQuickStatus,
   QUICK_STATUS_LABELS,
+  RELATIONSHIP_PRESETS,
 } from "@/lib/contacts/schema";
 import type { WeatherSummary } from "@/lib/personal/weather";
 import type { Tables } from "@/types/supabase";
@@ -55,6 +56,7 @@ type OwnerSettingsRow = Tables<"owner_personal_settings">;
 
 const CATEGORY_BADGE_STYLE: Record<ContactCategory, string> = {
   familiar: "border-rose-500/30 bg-rose-500/10 text-rose-600 dark:text-rose-400",
+  colega: "border-indigo-500/30 bg-indigo-500/10 text-indigo-600 dark:text-indigo-400",
   amigo: "border-sky-500/30 bg-sky-500/10 text-sky-600 dark:text-sky-400",
   cliente_vip: "border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400",
   cliente: "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
@@ -456,7 +458,7 @@ export function ContatosClient({
           >
             Todos ({contacts.length})
           </Button>
-          {(["familiar", "amigo", "cliente_vip", "cliente"] as const).map((cat) => (
+          {(["familiar", "colega", "amigo", "cliente_vip", "cliente"] as const).map((cat) => (
             <Button
               key={cat}
               size="sm"
@@ -582,6 +584,35 @@ export function ContatosClient({
           </DialogHeader>
 
           <form onSubmit={handleSaveContact} className="space-y-4 pt-1">
+            <div className="space-y-1.5">
+              <Label className="text-xs">Vínculo rápido</Label>
+              <div className="flex flex-wrap gap-1.5">
+                {RELATIONSHIP_PRESETS.map((preset) => {
+                  const selected =
+                    formCategory === preset.category &&
+                    formRelationship.trim().toLowerCase() === preset.relationshipLabel.toLowerCase();
+                  return (
+                    <Button
+                      key={preset.id}
+                      type="button"
+                      size="sm"
+                      variant={selected ? "default" : "outline"}
+                      onClick={() => {
+                        setFormCategory(preset.category);
+                        setFormRelationship(preset.relationshipLabel);
+                        if (!editingId) {
+                          setFormBotMode(preset.defaultBotMode);
+                        }
+                      }}
+                      className="h-7 px-2.5 text-xs"
+                    >
+                      {preset.label}
+                    </Button>
+                  );
+                })}
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1">
                 <Label className="text-xs">Nome completo</Label>
@@ -626,7 +657,9 @@ export function ContatosClient({
                     setFormCategory(nextCat);
                     if (!editingId) {
                       setFormBotMode(
-                        nextCat === "familiar" || nextCat === "amigo" ? "pessoal" : "comercial",
+                        nextCat === "familiar" || nextCat === "colega" || nextCat === "amigo"
+                          ? "pessoal"
+                          : "comercial",
                       );
                     }
                   }}
