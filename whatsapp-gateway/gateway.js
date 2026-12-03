@@ -11,24 +11,60 @@
 
 const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, downloadMediaMessage, fetchLatestBaileysVersion, Browsers } = require('@whiskeysockets/baileys');
 
+const FALLBACK_WA_VERSION = [2, 3000, 1056491763];
 let cachedWaVersion = null;
 let cachedWaVersionAt = 0;
+
+function readPersistedWaVersion() {
+  try {
+    const file = path.join(AUTH_BASE_DIR, 'wa-version.json');
+    if (fs.existsSync(file)) {
+      const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (Array.isArray(data?.version) && data.version.length === 3) {
+        return data.version;
+      }
+    }
+  } catch {}
+  return null;
+}
+
+function writePersistedWaVersion(version) {
+  try {
+    if (!fs.existsSync(AUTH_BASE_DIR)) {
+      fs.mkdirSync(AUTH_BASE_DIR, { recursive: true });
+    }
+    const file = path.join(AUTH_BASE_DIR, 'wa-version.json');
+    fs.writeFileSync(file, JSON.stringify({ version, updatedAt: new Date().toISOString() }), 'utf8');
+  } catch {}
+}
+
 async function getLatestWaVersion() {
   if (cachedWaVersion && Date.now() - cachedWaVersionAt < 6 * 60 * 60 * 1000) {
     return cachedWaVersion;
   }
   try {
     const res = await fetchLatestBaileysVersion();
-    if (Array.isArray(res?.version) && res.version.length === 3) {
+    if (
+      Array.isArray(res?.version) &&
+      res.version.length === 3 &&
+      res.isLatest !== false &&
+      !res.error
+    ) {
       cachedWaVersion = res.version;
       cachedWaVersionAt = Date.now();
+      writePersistedWaVersion(cachedWaVersion);
       console.log(`[GATEWAY] Versão WhatsApp Web atualizada: ${cachedWaVersion.join('.')}`);
       return cachedWaVersion;
     }
+    const errDetail = res?.error?.message || (res?.isLatest === false ? 'isLatest=false' : 'resposta incompleta');
+    console.warn(`[GATEWAY] Aviso ao consultar versão WA (${errDetail}); usando última versão válida salva.`);
   } catch (err) {
     console.warn('[GATEWAY] Não foi possível consultar versão do WhatsApp Web:', err?.message || err);
   }
-  return cachedWaVersion || undefined;
+  const fallback = cachedWaVersion || readPersistedWaVersion() || FALLBACK_WA_VERSION;
+  cachedWaVersion = fallback;
+  cachedWaVersionAt = Date.now() - (5 * 60 + 50) * 60 * 1000;
+  return fallback;
 }
 const QRCode = require('qrcode');
 const express = require('express');
@@ -239,6 +275,7 @@ function getOrCreateSession(sessionId) {
       authDir: path.join(AUTH_BASE_DIR, sessionId),
       reconnectTimer: null,
       consecutive405: 0,
+      consecutiveFailures: 0,
       contacts: new Map(),
       lidToPhone: new Map()
     };
@@ -420,16 +457,20 @@ async function startSession(profileId) {
 
       if (connection === 'close') {
         const statusCode = (lastDisconnect?.error)?.output?.statusCode;
+        const reasonMsg = lastDisconnect?.error?.message || '';
         const isLoggedOut = statusCode === DisconnectReason.loggedOut;
         const shouldReconnect = !isShuttingDown && !isLoggedOut;
 
+        session.consecutiveFailures = (session.consecutiveFailures || 0) + 1;
         if (statusCode === 405) {
           session.consecutive405 = (session.consecutive405 || 0) + 1;
         } else {
           session.consecutive405 = 0;
         }
 
-        console.log(`[GATEWAY] Perfil '${profileId}' desconectado (código: ${statusCode}). Reconectar: ${shouldReconnect}`);
+        console.log(
+          `[GATEWAY] Perfil '${profileId}' desconectado (código: ${statusCode}${reasonMsg ? `, motivo: ${reasonMsg}` : ''}). Reconectar: ${shouldReconnect}`,
+        );
         session.status = 'DISCONNECTED';
         session.qr = null;
         session.connectedNumber = null;
@@ -457,6 +498,7 @@ async function startSession(profileId) {
             }
           } catch (e) {}
           session.consecutive405 = 0;
+          session.consecutiveFailures = 0;
           if (!session.reconnectTimer) {
             session.reconnectTimer = setTimeout(() => {
               session.reconnectTimer = null;
@@ -464,13 +506,18 @@ async function startSession(profileId) {
             }, 2000);
           }
         } else if (shouldReconnect && !session.reconnectTimer) {
+          const backoffMs = Math.min(
+            20_000,
+            Math.round(3_000 * Math.pow(1.5, Math.min(session.consecutiveFailures - 1, 5))),
+          );
           session.reconnectTimer = setTimeout(() => {
             session.reconnectTimer = null;
             startSession(profileId);
-          }, 3000);
+          }, backoffMs);
         }
       } else if (connection === 'open') {
         session.consecutive405 = 0;
+        session.consecutiveFailures = 0;
         session.status = 'CONNECTED';
         session.qr = null;
         session.connectedNumber = sock.user?.id ? sock.user.id.split(':')[0] : (session.connectedNumber || 'Conectado');
@@ -659,6 +706,15 @@ function startAllSessions() {
         if (d.isDirectory()) {
           const credsFile = path.join(AUTH_BASE_DIR, d.name, 'creds.json');
           if (fs.existsSync(credsFile)) {
+            const existing = SESSIONS[d.name];
+            if (
+              existing &&
+              (existing.starting ||
+                existing.reconnectTimer ||
+                (existing.status === 'CONNECTED' && isSocketOpen(existing.sock)))
+            ) {
+              continue;
+            }
             console.log(`[GATEWAY] Retomando sessão salva para o workspace: ${d.name}`);
             startSession(d.name);
           }
