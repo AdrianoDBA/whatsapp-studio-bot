@@ -246,6 +246,14 @@ if [ "${ATENDEAI_NO_SLEEP:-1}" = "1" ] && command -v caffeinate >/dev/null 2>&1;
   disown -h "$CAF_PID" 2>/dev/null || disown "$CAF_PID" 2>/dev/null || true
 fi
 
+# Carrega .env e .env.local ANTES de subir Gateway, Worker e Next.js (mesmo APP_SECRET em todos)
+set -a
+[ -f "$DIR/.env" ] && source "$DIR/.env"
+[ -f "$DIR/.env.local" ] && source "$DIR/.env.local"
+set +a
+export NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}"
+export no_proxy="$NO_PROXY"
+
 echo "📱 [4/5] Iniciando Gateway WhatsApp (5006) e Worker (logs/worker.log)..."
 nohup bash -c '
   while true; do
@@ -268,21 +276,22 @@ WK_SUP_PID=$!
 echo "$WK_SUP_PID" > "$DIR/logs/worker.supervisor.pid"
 disown -h "$WK_SUP_PID" 2>/dev/null || disown "$WK_SUP_PID" 2>/dev/null || true
 
-if [ "$HEADLESS" != "1" ]; then
-  (
-    for _ in $(seq 1 30); do
-      if port_open "127.0.0.1" 3000; then
-        break
-      fi
-      sleep 0.5
-    done
+(
+  for _ in $(seq 1 60); do
+    if port_open "127.0.0.1" 3000; then
+      break
+    fi
+    sleep 0.5
+  done
+  curl --noproxy "*" -s -X POST "http://127.0.0.1:5006/health-sync" >/dev/null 2>&1 || true
+  if [ "$HEADLESS" != "1" ]; then
     if command -v open >/dev/null 2>&1; then
       open "http://localhost:3000"
     elif command -v xdg-open >/dev/null 2>&1; then
       xdg-open "http://localhost:3000"
     fi
-  ) &
-fi
+  fi
+) &
 
 echo "🌐 [5/5] Subindo Servidor Web na porta 3000..."
 echo ""
@@ -305,19 +314,13 @@ if [ "$DEV_MODE" = "1" ]; then
     sleep 2
   done
 else
-  # Carrega .env e .env.local para o servidor standalone de produção
-  set -a
-  [ -f "$DIR/.env" ] && source "$DIR/.env"
-  [ -f "$DIR/.env.local" ] && source "$DIR/.env.local"
-  set +a
-
   if [ -f "$DIR/.next/standalone/server.js" ]; then
     mkdir -p "$DIR/.next/standalone/.next"
     rm -rf "$DIR/.next/standalone/.next/static" "$DIR/.next/standalone/public"
     [ -d "$DIR/.next/static" ] && cp -R "$DIR/.next/static" "$DIR/.next/standalone/.next/static"
     [ -d "$DIR/public" ] && cp -R "$DIR/public" "$DIR/.next/standalone/public"
     while true; do
-      PORT=3000 HOSTNAME=0.0.0.0 NODE_ENV=production node "$DIR/.next/standalone/server.js" &
+      PORT=3000 HOSTNAME=0.0.0.0 NODE_ENV=production node "$DIR/.next/standalone/server.js" > >(tee -a "$DIR/logs/web.log") 2>&1 &
       NEXT_CHILD_PID=$!
       wait "$NEXT_CHILD_PID" || true
       echo "⚠️  Servidor Web encerrado — reiniciando em 2s..."
@@ -325,7 +328,7 @@ else
     done
   else
     while true; do
-      NODE_ENV=production npx next start -H 0.0.0.0 -p 3000 &
+      NODE_ENV=production npx next start -H 0.0.0.0 -p 3000 > >(tee -a "$DIR/logs/web.log") 2>&1 &
       NEXT_CHILD_PID=$!
       wait "$NEXT_CHILD_PID" || true
       echo "⚠️  Servidor Web encerrado — reiniciando em 2s..."

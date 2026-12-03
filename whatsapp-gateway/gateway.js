@@ -111,10 +111,90 @@ process.on('unhandledRejection', (reason) => {
   console.error('[GATEWAY UNHANDLED REJECTION]', reason);
 });
 
-// Track message IDs and texts sent by the bot so we never loop on our own replies
+// Track message IDs and recent bot texts (with 60s TTL) so we never loop on our own replies
 const botSentMsgIds = new Set();
 const processedMsgIds = new Set();
-const recentBotTexts = new Set();
+const recentBotTexts = new Map();
+const RECENT_BOT_TEXT_TTL_MS = 60_000;
+let isShuttingDown = false;
+
+function rememberBotText(raw) {
+  const clean = String(raw || '').trim();
+  if (!clean) return;
+  const now = Date.now();
+  recentBotTexts.set(clean, now + RECENT_BOT_TEXT_TTL_MS);
+  if (recentBotTexts.size > 500) {
+    for (const [k, exp] of recentBotTexts.entries()) {
+      if (exp <= now || recentBotTexts.size > 500) {
+        recentBotTexts.delete(k);
+      }
+      if (recentBotTexts.size <= 400) break;
+    }
+  }
+}
+
+function hasRecentBotText(raw) {
+  const clean = String(raw || '').trim();
+  if (!clean) return false;
+  const exp = recentBotTexts.get(clean);
+  if (!exp) return false;
+  if (Date.now() > exp) {
+    recentBotTexts.delete(clean);
+    return false;
+  }
+  return true;
+}
+
+function isSocketOpen(sock) {
+  if (!sock) return false;
+  const ws = sock.ws;
+  if (!ws) return false;
+  return ws.isOpen === true || ws.readyState === 1;
+}
+
+async function postToNextWithRetry(url, payloadObj, label, maxAttempts = 6) {
+  const bodyStr = JSON.stringify(payloadObj);
+  const sig = `sha256=${crypto.createHmac('sha256', APP_SECRET).update(bodyStr).digest('hex')}`;
+  const retryDelaysMs = [500, 1000, 2000, 3000, 5000];
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    if (isShuttingDown) return false;
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Hub-Signature-256': sig,
+        },
+        body: bodyStr,
+        signal: AbortSignal.timeout(15_000),
+      });
+
+      if (res.ok) {
+        return true;
+      }
+
+      const errSnippet = await res.text().catch(() => '');
+      const retriable = res.status >= 500 || res.status === 429;
+      console.error(
+        `[GATEWAY WEBHOOK ERROR] (${label}) tentativa ${attempt}/${maxAttempts} HTTP ${res.status}: ${errSnippet.slice(0, 160)}`,
+      );
+      if (!retriable) {
+        return false;
+      }
+    } catch (err) {
+      console.error(
+        `[GATEWAY WEBHOOK ERROR] (${label}) tentativa ${attempt}/${maxAttempts} falhou: ${err?.message || err}`,
+      );
+    }
+
+    if (attempt < maxAttempts) {
+      const delay = retryDelaysMs[attempt - 1] ?? 5000;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+  return false;
+}
 
 // In-Memory Message Store required by Baileys to answer encryption retry receipts
 const rawMessageStore = new Map();
@@ -154,6 +234,8 @@ function getOrCreateSession(sessionId) {
       connectedNumber: null,
       userLid: null,
       lastConnected: null,
+      lastEventAt: 0,
+      starting: false,
       authDir: path.join(AUTH_BASE_DIR, sessionId),
       reconnectTimer: null,
       consecutive405: 0,
@@ -254,9 +336,11 @@ function mergeSessionContacts(session, rawContacts) {
 }
 
 async function startSession(profileId) {
-  const session = SESSIONS[profileId] || getOrCreateSession(profileId);
-  if (!session) return;
+  if (isShuttingDown) return;
+  const session = SESSIONS[profileId] || getOrCreateSession(sessionIdOrProfile(profileId));
+  if (!session || session.starting) return;
 
+  session.starting = true;
   if (session.reconnectTimer) {
     clearTimeout(session.reconnectTimer);
     session.reconnectTimer = null;
@@ -280,6 +364,8 @@ async function startSession(profileId) {
       getLatestWaVersion(),
     ]);
 
+    if (isShuttingDown) return;
+
     if (state.creds?.me) {
       session.connectedNumber = state.creds.me.id ? state.creds.me.id.split(':')[0] : session.connectedNumber;
       session.userLid = state.creds.me.lid ? state.creds.me.lid.split(':')[0] : session.userLid;
@@ -288,9 +374,15 @@ async function startSession(profileId) {
     const sock = makeWASocket({
       auth: state,
       ...(version ? { version } : {}),
-      logger: pino({ level: 'silent' }),
+      logger: pino({ level: 'error' }),
       printQRInTerminal: false,
       browser: Browsers.macOS('Chrome'),
+      keepAliveIntervalMs: 25_000,
+      connectTimeoutMs: 30_000,
+      retryRequestDelayMs: 500,
+      maxMsgRetryCount: 5,
+      syncFullHistory: false,
+      markOnlineOnConnect: true,
       defaultQueryTimeoutMs: undefined,
       getMessage: async (key) => {
         if (!key || !key.id) return undefined;
@@ -315,6 +407,8 @@ async function startSession(profileId) {
     });
 
     sock.ev.on('connection.update', async (update) => {
+      if (session.sock !== sock) return;
+      session.lastEventAt = Date.now();
       const { connection, lastDisconnect, qr } = update;
 
       if (qr) {
@@ -327,7 +421,7 @@ async function startSession(profileId) {
       if (connection === 'close') {
         const statusCode = (lastDisconnect?.error)?.output?.statusCode;
         const isLoggedOut = statusCode === DisconnectReason.loggedOut;
-        const shouldReconnect = !isLoggedOut;
+        const shouldReconnect = !isShuttingDown && !isLoggedOut;
 
         if (statusCode === 405) {
           session.consecutive405 = (session.consecutive405 || 0) + 1;
@@ -340,21 +434,16 @@ async function startSession(profileId) {
         session.qr = null;
         session.connectedNumber = null;
 
-        try {
-          const statusBody = JSON.stringify({
-            sessionId: profileId,
-            status: 'disconnected'
-          });
-          const statusSig = `sha256=${crypto.createHmac('sha256', APP_SECRET).update(statusBody).digest('hex')}`;
-          fetch(`${NEXT_WEBHOOK_URL}/status`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Hub-Signature-256': statusSig
-            },
-            body: statusBody
-          }).catch(() => {});
-        } catch (e) {}
+        if (!isShuttingDown) {
+          postToNextWithRetry(
+            `${NEXT_WEBHOOK_URL}/status`,
+            { sessionId: profileId, status: 'disconnected' },
+            `status-close:${profileId}`,
+            4,
+          ).catch(() => {});
+        }
+
+        if (isShuttingDown) return;
 
         const shouldResetStaleAuth = isLoggedOut || (statusCode === 405 && session.consecutive405 >= 2);
         if (shouldResetStaleAuth) {
@@ -368,9 +457,17 @@ async function startSession(profileId) {
             }
           } catch (e) {}
           session.consecutive405 = 0;
-          session.reconnectTimer = setTimeout(() => startSession(profileId), 2000);
-        } else if (shouldReconnect) {
-          session.reconnectTimer = setTimeout(() => startSession(profileId), 3000);
+          if (!session.reconnectTimer) {
+            session.reconnectTimer = setTimeout(() => {
+              session.reconnectTimer = null;
+              startSession(profileId);
+            }, 2000);
+          }
+        } else if (shouldReconnect && !session.reconnectTimer) {
+          session.reconnectTimer = setTimeout(() => {
+            session.reconnectTimer = null;
+            startSession(profileId);
+          }, 3000);
         }
       } else if (connection === 'open') {
         session.consecutive405 = 0;
@@ -381,27 +478,22 @@ async function startSession(profileId) {
         session.lastConnected = new Date().toISOString();
         console.log(`\n✅ [WHATSAPP CONECTADO] Perfil '${session.apelido}' (${profileId}): +${session.connectedNumber} (LID: ${session.userLid || 'N/A'})`);
 
-        try {
-          const statusBody = JSON.stringify({
+        postToNextWithRetry(
+          `${NEXT_WEBHOOK_URL}/status`,
+          {
             sessionId: profileId,
             status: 'connected',
             connectedNumber: session.connectedNumber,
-            lastConnected: session.lastConnected
-          });
-          const statusSig = `sha256=${crypto.createHmac('sha256', APP_SECRET).update(statusBody).digest('hex')}`;
-          fetch(`${NEXT_WEBHOOK_URL}/status`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Hub-Signature-256': statusSig
-            },
-            body: statusBody
-          }).catch(() => {});
-        } catch (e) {}
+            lastConnected: session.lastConnected,
+          },
+          `status-open:${profileId}`,
+          6,
+        ).catch(() => {});
       }
     });
 
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
+      session.lastEventAt = Date.now();
       console.log(`[GATEWAY UPSERT] profile: ${profileId}, type: ${type}, total: ${messages?.length}`);
 
       for (const m of messages) {
@@ -417,6 +509,13 @@ async function startSession(profileId) {
 
         const msgId = msg.key.id;
         if (!msgId || processedMsgIds.has(msgId) || botSentMsgIds.has(msgId)) continue;
+
+        const rawTs = Number(msg.messageTimestamp?.low ?? msg.messageTimestamp ?? 0);
+        const ageSec = rawTs > 0 ? Math.floor(Date.now() / 1000) - rawTs : 0;
+        if (type === 'append' && rawTs > 0 && ageSec > 120) {
+          console.log(`[GATEWAY SKIP STALE APPEND] perfil: ${profileId} | remote: ${msg.key.remoteJid} | idade: ${ageSec}s`);
+          continue;
+        }
 
         const unwrapped = unwrapMessageContent(msg.message);
         if (!unwrapped) continue;
@@ -469,22 +568,25 @@ async function startSession(profileId) {
         const last8User = cleanPhone.slice(-8);
         const last8Remote = cleanRemote.slice(-8);
 
+        const resolvedPhone = resolveRealPhoneForMessage(session, msg, remoteJid);
+        const last8Resolved = resolvedPhone.slice(-8);
+
         // Auto-conversa (quando o dono do bot conversa com ele mesmo no WhatsApp para testar)
         const isSelfChat = isFromMe && (
-          (Boolean(cleanPhone) && (remoteJid.includes(cleanPhone) || cleanRemote.includes(cleanPhone))) ||
+          (Boolean(cleanPhone) && (remoteJid.includes(cleanPhone) || cleanRemote.includes(cleanPhone) || resolvedPhone === cleanPhone)) ||
           (Boolean(currentLid) && (remoteJid.includes(currentLid) || cleanRemote.includes(currentLid))) ||
-          (Boolean(last8User) && Boolean(last8Remote) && last8User === last8Remote)
+          (Boolean(last8User) && ((Boolean(last8Remote) && last8User === last8Remote) || (Boolean(last8Resolved) && last8User === last8Resolved)))
         );
 
-        console.log(`[GATEWAY MSG CHECK] perfil: ${profileId} | fromMe: ${isFromMe} | isSelf: ${isSelfChat} | remote: ${remoteJid} | text: "${text.slice(0, 40)}"`);
+        console.log(`[GATEWAY MSG CHECK] perfil: ${profileId} | fromMe: ${isFromMe} | isSelf: ${isSelfChat} | remote: ${remoteJid} | tel: ${resolvedPhone || 'N/A'} | text: "${text.slice(0, 40)}"`);
 
-        // Se for mensagem enviada manualmente pelo dono para outros contatos normais, não responde (não é bot conversando com cliente)
+        // Se for mensagem enviada manualmente pelo dono para outros contatos normais, não responde
         if (isFromMe && !isSelfChat) {
           continue;
         }
 
-        // Anti-loop
-        if (recentBotTexts.has(text)) {
+        // Anti-loop apenas para eco fromMe do próprio bot (com TTL de 60s)
+        if (isFromMe && hasRecentBotText(text)) {
           continue;
         }
 
@@ -494,7 +596,6 @@ async function startSession(profileId) {
           processedMsgIds.delete(oldest);
         }
 
-        const resolvedPhone = resolveRealPhoneForMessage(session, msg, remoteJid);
         const contactLid = remoteJid.includes('@lid')
           ? (remoteJid.split('@')[0]?.split(':')[0]?.replace(/\D/g, '') || '')
           : '';
@@ -509,9 +610,9 @@ async function startSession(profileId) {
         }
         console.log(`[GATEWAY INCOMING] Perfil: ${profileId} | De: ${remoteJid} | tel: ${resolvedPhone || 'N/A'} (${pushName}) | Texto: "${text}" | isSelf: ${isSelfChat}`);
 
-        // Forward to Next.js webhook
-        try {
-          const bodyStr = JSON.stringify({
+        await postToNextWithRetry(
+          NEXT_WEBHOOK_URL,
+          {
             from: remoteJid,
             resolvedPhone: resolvedPhone || undefined,
             contactLid: contactLid || undefined,
@@ -526,26 +627,28 @@ async function startSession(profileId) {
             phone_number_id: session.connectedNumber || '',
             phoneNumberId: session.connectedNumber || '',
             sessionId: profileId,
-            profile: profileId
-          });
-          const sig = `sha256=${crypto.createHmac('sha256', APP_SECRET).update(bodyStr).digest('hex')}`;
-          await fetch(NEXT_WEBHOOK_URL, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Hub-Signature-256': sig
-            },
-            body: bodyStr
-          });
-        } catch (err) {
-          console.error(`[GATEWAY ERROR] Falha ao encaminhar mensagem do perfil '${profileId}' para Next.js:`, err.message);
-        }
+            profile: profileId,
+          },
+          `msg:${profileId}`,
+          4,
+        );
       }
     });
   } catch (err) {
     console.error(`[GATEWAY ERROR] Falha ao iniciar sessão '${profileId}':`, err.message);
-    session.reconnectTimer = setTimeout(() => startSession(profileId), 4000);
+    if (!isShuttingDown && !session.reconnectTimer) {
+      session.reconnectTimer = setTimeout(() => {
+        session.reconnectTimer = null;
+        startSession(profileId);
+      }, 4000);
+    }
+  } finally {
+    session.starting = false;
   }
+}
+
+function sessionIdOrProfile(profileId) {
+  return profileId;
 }
 
 function startAllSessions() {
@@ -575,6 +678,7 @@ app.get('/profiles', (req, res) => {
       id: s.id,
       apelido: s.apelido,
       status: s.status,
+      wsOpen: isSocketOpen(s.sock),
       qr: s.qr,
       connectedNumber: s.connectedNumber,
       lastConnected: s.lastConnected
@@ -594,6 +698,7 @@ app.get('/profiles/:profile/status', (req, res) => {
     id: s.id,
     apelido: s.apelido,
     status: s.status,
+    wsOpen: isSocketOpen(s.sock),
     qr: s.qr,
     connectedNumber: s.connectedNumber,
     lastConnected: s.lastConnected
@@ -606,12 +711,40 @@ app.get('/status', (req, res) => {
   const s = SESSIONS[targetProfile] || getOrCreateSession(targetProfile);
   res.json({
     status: s.status || 'DISCONNECTED',
+    wsOpen: isSocketOpen(s.sock),
     qr: s.qr || null,
     connectedNumber: s.connectedNumber || null,
     profile: s.id,
     apelido: s.apelido || s.id,
     lastConnected: s.lastConnected || null
   });
+});
+
+app.post('/health-sync', async (req, res) => {
+  startAllSessions();
+  const synced = [];
+  for (const [pid, s] of Object.entries(SESSIONS)) {
+    const wsOpen = isSocketOpen(s.sock);
+    if (s.status === 'CONNECTED' && !wsOpen) {
+      console.warn(`[GATEWAY HEALTH-SYNC] Socket fechado para '${pid}' — reconectando...`);
+      s.status = 'DISCONNECTED';
+      startSession(pid);
+    } else if (s.status === 'CONNECTED' && wsOpen) {
+      await postToNextWithRetry(
+        `${NEXT_WEBHOOK_URL}/status`,
+        {
+          sessionId: pid,
+          status: 'connected',
+          connectedNumber: s.connectedNumber,
+          lastConnected: s.lastConnected || new Date().toISOString(),
+        },
+        `health-sync:${pid}`,
+        3,
+      );
+      synced.push(pid);
+    }
+  }
+  res.json({ ok: true, synced });
 });
 
 app.get('/generate-qr', async (req, res) => {
@@ -660,7 +793,7 @@ app.post('/send', async (req, res) => {
   try {
     let sentMsg = null;
     if (imageUrl) {
-      if (caption) recentBotTexts.add(caption.trim());
+      if (caption) rememberBotText(caption);
       sentMsg = await activeSession.sock.sendMessage(jid, {
         image: { url: imageUrl },
         caption: caption || ''
@@ -673,11 +806,7 @@ app.post('/send', async (req, res) => {
       }
 
       if (fullText.trim()) {
-        recentBotTexts.add(fullText.trim());
-        if (recentBotTexts.size > 500) {
-          const oldestText = recentBotTexts.values().next().value;
-          recentBotTexts.delete(oldestText);
-        }
+        rememberBotText(fullText);
       }
 
       sentMsg = await activeSession.sock.sendMessage(jid, { text: fullText });
@@ -800,12 +929,13 @@ app.get('/session/:id/status', (req, res) => {
   const sessionId = req.params.id;
   const session = SESSIONS[sessionId];
   if (!session) {
-    return res.json({ status: 'disconnected', connected: false });
+    return res.json({ status: 'disconnected', connected: false, wsOpen: false });
   }
   res.json({
     ok: true,
     status: session.status.toLowerCase(),
     connected: session.status === 'CONNECTED',
+    wsOpen: isSocketOpen(session.sock),
     connectedNumber: session.connectedNumber,
     lastConnected: session.lastConnected,
     qr: session.qr || null,
@@ -898,7 +1028,7 @@ app.post('/session/:id/send', async (req, res) => {
     if (sentMsg?.key?.id) {
       botSentMsgIds.add(sentMsg.key.id);
       processedMsgIds.add(sentMsg.key.id);
-      if (text.trim()) recentBotTexts.add(text.trim());
+      if (text.trim()) rememberBotText(text);
     }
     console.log(`[GATEWAY SENT OK] Mensagem enviada com sucesso para ${jid}: ${sentMsg?.key?.id}`);
     res.json({ status: 'ok', msgId: sentMsg?.key?.id });
@@ -932,6 +1062,53 @@ app.post('/disconnect', (req, res) => {
     res.status(500).json({ error: err.message });
   }
 });
+
+const WATCHDOG_INTERVAL_MS = 45_000;
+const watchdogTimer = setInterval(() => {
+  if (isShuttingDown) return;
+  for (const [pid, s] of Object.entries(SESSIONS)) {
+    const wsOpen = isSocketOpen(s.sock);
+    if (s.status === 'CONNECTED' && s.sock && !wsOpen && !s.starting && !s.reconnectTimer) {
+      console.warn(`[GATEWAY WATCHDOG] Socket silenciosamente fechado para '${pid}' — reconectando...`);
+      s.status = 'DISCONNECTED';
+      startSession(pid);
+    } else if (
+      s.status === 'DISCONNECTED' &&
+      !s.starting &&
+      !s.reconnectTimer &&
+      fs.existsSync(path.join(s.authDir, 'creds.json'))
+    ) {
+      console.log(`[GATEWAY WATCHDOG] Retomando sessão desconectada '${pid}' com credenciais salvas...`);
+      startSession(pid);
+    }
+  }
+}, WATCHDOG_INTERVAL_MS);
+watchdogTimer.unref?.();
+
+function gracefulShutdown(signal) {
+  if (isShuttingDown) return;
+  isShuttingDown = true;
+  console.log(`[GATEWAY] Encerramento gracioso (${signal})...`);
+  clearInterval(watchdogTimer);
+  for (const s of Object.values(SESSIONS)) {
+    if (s.reconnectTimer) {
+      clearTimeout(s.reconnectTimer);
+      s.reconnectTimer = null;
+    }
+    if (s.sock) {
+      try {
+        s.sock.ev.removeAllListeners();
+        s.sock.ws?.close?.();
+        s.sock.end(undefined);
+      } catch {}
+      s.sock = null;
+    }
+  }
+  setTimeout(() => process.exit(0), 250);
+}
+
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 
 app.listen(PORT, '127.0.0.1', () => {
   console.log(`[WHATSAPP GATEWAY] Multi-Sessão rodando na porta ${PORT}`);
