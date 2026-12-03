@@ -89,7 +89,16 @@ const nextConfig: NextConfig = {
     "mammoth",
     "@huggingface/transformers",
     "onnxruntime-node",
+    "onnxruntime-common",
+    "sharp",
   ],
+  outputFileTracingIncludes: {
+    "/**": [
+      "./node_modules/@huggingface/transformers/node_modules/@img/sharp-libvips-*/lib/*",
+      "./node_modules/@img/sharp-libvips-*/lib/*",
+      "./node_modules/onnxruntime-common/dist/**/*",
+    ],
+  },
   images: {
     remotePatterns: [
       { protocol: "https", hostname: "**.supabase.co" },

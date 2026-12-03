@@ -246,11 +246,13 @@ if [ "${ATENDEAI_NO_SLEEP:-1}" = "1" ] && command -v caffeinate >/dev/null 2>&1;
   disown -h "$CAF_PID" 2>/dev/null || disown "$CAF_PID" 2>/dev/null || true
 fi
 
-# Carrega .env e .env.local ANTES de subir Gateway, Worker e Next.js (mesmo APP_SECRET em todos)
+# Carrega .env e .env.local ANTES de subir Gateway, Worker e Next.js (mesmo APP_SECRET e PORT=3000 em todos)
 set -a
 [ -f "$DIR/.env" ] && source "$DIR/.env"
 [ -f "$DIR/.env.local" ] && source "$DIR/.env.local"
 set +a
+export PORT=3000
+export NEXT_PORT=3000
 export NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}"
 export no_proxy="$NO_PROXY"
 
@@ -315,10 +317,16 @@ if [ "$DEV_MODE" = "1" ]; then
   done
 else
   if [ -f "$DIR/.next/standalone/server.js" ]; then
-    mkdir -p "$DIR/.next/standalone/.next"
+    mkdir -p "$DIR/.next/standalone/.next" "$DIR/.next/standalone/node_modules"
     rm -rf "$DIR/.next/standalone/.next/static" "$DIR/.next/standalone/public"
     [ -d "$DIR/.next/static" ] && cp -R "$DIR/.next/static" "$DIR/.next/standalone/.next/static"
     [ -d "$DIR/public" ] && cp -R "$DIR/public" "$DIR/.next/standalone/public"
+    for native_pkg in "@huggingface" "@img" "sharp" "onnxruntime-node" "onnxruntime-common"; do
+      if [ -e "$DIR/node_modules/$native_pkg" ]; then
+        rm -rf "$DIR/.next/standalone/node_modules/$native_pkg"
+        ln -s "$DIR/node_modules/$native_pkg" "$DIR/.next/standalone/node_modules/$native_pkg"
+      fi
+    done
     while true; do
       PORT=3000 HOSTNAME=0.0.0.0 NODE_ENV=production node "$DIR/.next/standalone/server.js" > >(tee -a "$DIR/logs/web.log") 2>&1 &
       NEXT_CHILD_PID=$!
