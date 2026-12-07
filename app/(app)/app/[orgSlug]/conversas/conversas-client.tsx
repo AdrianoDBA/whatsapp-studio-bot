@@ -1,9 +1,5 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
-import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { toast } from "sonner";
 import {
   BellIcon,
   BellOffIcon,
@@ -21,10 +17,20 @@ import {
   UserCheckIcon,
   UserIcon,
 } from "lucide-react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { classificarContatoRapidoAction } from "@/lib/contacts/actions";
+import {
+  CONTACT_CATEGORY_LABELS,
+  type ContactBotMode,
+  type ContactCategory,
+} from "@/lib/contacts/schema";
 import {
   alternarPausaContatoAction,
   atualizarLeadCrmAction,
@@ -33,12 +39,6 @@ import {
   resolverTransbordoAction,
   trocarAgenteConversaAction,
 } from "@/lib/whatsapp/conversations-actions";
-import { classificarContatoRapidoAction } from "@/lib/contacts/actions";
-import {
-  CONTACT_CATEGORY_LABELS,
-  type ContactBotMode,
-  type ContactCategory,
-} from "@/lib/contacts/schema";
 import { LEAD_STAGES, type LeadStage } from "@/lib/whatsapp/conversations-schema";
 import type { Tables } from "@/types/supabase";
 
@@ -345,9 +345,23 @@ export function ConversasClient({
   function findContactForPhone(phone: string): ContactLite | undefined {
     const digits = phone.replace(/\D/g, "");
     const last8 = digits.slice(-8);
+    const candidates = contacts.filter(
+      (c) => c.phone === digits || (last8.length === 8 && c.phone_last8 === last8),
+    );
+    if (candidates.length === 0) return undefined;
+    const isClassified = (c: ContactLite) =>
+      c.category === "familiar" ||
+      c.category === "amigo" ||
+      c.category === "colega" ||
+      c.bot_mode === "pessoal" ||
+      c.bot_mode === "avisar_dono" ||
+      c.bot_mode === "silencioso" ||
+      Boolean(c.relationship_label?.trim());
     return (
-      contacts.find((c) => c.phone === digits) ??
-      (last8.length === 8 ? contacts.find((c) => c.phone_last8 === last8) : undefined)
+      candidates.find((c) => isClassified(c) && c.phone === digits) ??
+      candidates.find((c) => isClassified(c)) ??
+      candidates.find((c) => c.phone === digits) ??
+      candidates[0]
     );
   }
 
@@ -379,7 +393,8 @@ export function ConversasClient({
           name: conv.contact_name || conv.contact_phone,
           nickname: idx >= 0 ? (prev[idx]?.nickname ?? null) : null,
           category,
-          relationship_label: relationshipLabel || (idx >= 0 ? (prev[idx]?.relationship_label ?? null) : null),
+          relationship_label:
+            relationshipLabel || (idx >= 0 ? (prev[idx]?.relationship_label ?? null) : null),
           bot_mode: botMode,
         };
         if (idx >= 0) return prev.map((c, i) => (i === idx ? nextRow : c));
@@ -796,7 +811,9 @@ export function ConversasClient({
                       <option value="cliente_vip:comercial:">Cliente VIP (Comercial)</option>
                       <option value="familiar:avisar_dono:Mãe">Mãe (Pessoal + Avisar)</option>
                       <option value="familiar:avisar_dono:Esposa">Esposa (Pessoal + Avisar)</option>
-                      <option value="familiar:avisar_dono:Filho(a)">Filho(a) (Pessoal + Avisar)</option>
+                      <option value="familiar:avisar_dono:Filho(a)">
+                        Filho(a) (Pessoal + Avisar)
+                      </option>
                       <option value="familiar:pessoal:Irmão(ã)">Irmão(ã) (Modo Pessoal)</option>
                       <option value="familiar:pessoal:">Outro Familiar (Modo Pessoal)</option>
                       <option value="colega:pessoal:Colega">Colega (Modo Pessoal)</option>

@@ -1,7 +1,8 @@
 import { systemPool } from "@/lib/automation/pg";
 import { logError } from "@/lib/logger";
+import { gatewayAuthHeaders, getGatewayUrl } from "./gateway-client";
 
-const GATEWAY_URL = process.env.WHATSAPP_GATEWAY_URL || "http://127.0.0.1:5006";
+const GATEWAY_URL = getGatewayUrl();
 
 export type SendWhatsAppResult =
   | { ok: true; provider: "baileys" | "cloud_api"; messageId?: string }
@@ -109,19 +110,51 @@ export async function enviarMensagemWhatsApp(params: {
 
   // Baileys Gateway
   const targetSession = String(params.sessionKey || inst?.session_key || params.organizationId);
-  try {
-    const gwRes = await fetch(`${GATEWAY_URL}/session/${encodeURIComponent(targetSession)}/send`, {
+  const sendUrl = `${GATEWAY_URL}/session/${encodeURIComponent(targetSession)}/send`;
+  const payload = JSON.stringify({ to: params.to, text: cleanText });
+
+  const postToGateway = () =>
+    fetch(sendUrl, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ to: params.to, text: cleanText }),
+      headers: gatewayAuthHeaders({ "Content-Type": "application/json" }),
+      body: payload,
       signal: AbortSignal.timeout(15_000),
     });
 
+  try {
+    let gwRes = await postToGateway();
+
     if (!gwRes.ok) {
-      const errBody = await gwRes.json().catch(() => ({}));
+      const errBody = (await gwRes.json().catch(() => ({}))) as { error?: string };
+      const errMsg = errBody.error || `Gateway erro ${gwRes.status}`;
+
+      // If the gateway was mid-reconnect (400 before sendMessage), nudge health-sync and retry once
+      if (gwRes.status === 400 && errMsg.toLowerCase().includes("não está conectado")) {
+        await fetch(`${GATEWAY_URL}/health-sync`, {
+          method: "POST",
+          headers: gatewayAuthHeaders(),
+          signal: AbortSignal.timeout(2_500),
+        }).catch(() => {});
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        gwRes = await postToGateway();
+        if (gwRes.ok) {
+          const retryData = (await gwRes.json().catch(() => ({}))) as { msgId?: string };
+          return {
+            ok: true,
+            provider: "baileys",
+            messageId: retryData.msgId,
+          };
+        }
+        const retryErrBody = (await gwRes.json().catch(() => ({}))) as { error?: string };
+        return {
+          ok: false,
+          error: retryErrBody.error || `Gateway erro ${gwRes.status}`,
+        };
+      }
+
       return {
         ok: false,
-        error: (errBody as { error?: string }).error || `Gateway erro ${gwRes.status}`,
+        error: errMsg,
       };
     }
 
@@ -204,7 +237,7 @@ export async function enviarPresencaWhatsApp(params: {
   try {
     await fetch(`${GATEWAY_URL}/session/${encodeURIComponent(targetSession)}/presence`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: gatewayAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ to: params.to, state: params.state }),
       signal: AbortSignal.timeout(3_000),
     });

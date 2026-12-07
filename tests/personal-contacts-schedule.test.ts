@@ -1,6 +1,9 @@
+import type pg from "pg";
 import { describe, expect, it } from "vitest";
 import {
+  extractBrazilianDdd,
   normalizeBrazilianPhone,
+  normalizeContactNameForMatch,
   parseGoogleCsvContacts,
   parseVCardContacts,
 } from "@/lib/contacts/import-parser";
@@ -8,16 +11,25 @@ import { parseIcsEventsForDate, validatePublicHttpsUrl } from "@/lib/personal/ic
 import {
   buildOwnerScheduleSnapshot,
   buildPersonalModePrompt,
-  resolveRelationshipBehavior,
+  inferCategoryFromRelationshipLabel,
+  isPersonalContact,
   type ResolvedContactRow,
+  resolveContactByPhone,
+  resolveRelationshipBehavior,
 } from "@/lib/personal/personal-context";
 import { describeWmoWeatherCodePt } from "@/lib/personal/weather";
 
 describe("Agenda de Contatos — Importação & Normalização", () => {
-  it("normaliza telefones brasileiros com e sem DDI", () => {
-    expect(normalizeBrazilianPhone("(34) 99988-7766")).toBe("5534999887766");
+  it("normaliza telefones brasileiros com e sem DDI, além de códigos de operadora (041/012)", () => {
+    expect(normalizeBrazilianPhone("(11) 99988-7766")).toBe("5511999887766");
     expect(normalizeBrazilianPhone("+55 11 98888-1111")).toBe("5511988881111");
-    expect(normalizeBrazilianPhone("03432321010")).toBe("553432321010");
+    expect(normalizeBrazilianPhone("01132321010")).toBe("551132321010");
+    expect(normalizeBrazilianPhone("04111999991111")).toBe("5511999991111");
+    expect(normalizeBrazilianPhone("0411132000001")).toBe("551132000001");
+    expect(extractBrazilianDdd("5511999991111")).toBe("11");
+    expect(extractBrazilianDdd("11999991111")).toBe("11");
+    expect(normalizeContactNameForMatch("❤️Dona Clara")).toBe("dona clara");
+    expect(normalizeContactNameForMatch("Dona Clara🌸")).toBe("dona clara");
   });
 
   it("interpreta arquivos vCard (.vcf) com múltiplos contatos, aniversário e notas", () => {
@@ -25,7 +37,7 @@ describe("Agenda de Contatos — Importação & Normalização", () => {
       "BEGIN:VCARD",
       "VERSION:3.0",
       "FN:Dona Maria (Mãe)",
-      "TEL;TYPE=CELL:+55 34 99999-1111",
+      "TEL;TYPE=CELL:+55 11 99999-1111",
       "BDAY:1965-05-12",
       "CATEGORIES:Familia",
       "NOTE:Gosta de jardinagem",
@@ -33,21 +45,21 @@ describe("Agenda de Contatos — Importação & Normalização", () => {
       "BEGIN:VCARD",
       "VERSION:3.0",
       "N:Silva;Carlos;;;",
-      "TEL:(34) 98877-2233",
+      "TEL:(11) 98877-2233",
       "END:VCARD",
     ].join("\r\n");
 
     const parsed = parseVCardContacts(vcf);
     expect(parsed).toHaveLength(2);
     expect(parsed[0]).toMatchObject({
-      phone: "5534999991111",
+      phone: "5511999991111",
       name: "Dona Maria (Mãe)",
       birthday: "1965-05-12",
       suggestedCategory: "familiar",
       personalNotes: "Gosta de jardinagem",
     });
     expect(parsed[1]).toMatchObject({
-      phone: "5534988772233",
+      phone: "5511988772233",
       name: "Carlos Silva",
     });
   });
@@ -71,7 +83,9 @@ describe("Agenda de Contatos — Importação & Normalização", () => {
 
 describe("Agenda Pessoal, Clima & Regras Estritas de Privacidade", () => {
   it("valida apenas URLs HTTPS públicas para .ics (anti-SSRF)", () => {
-    expect(validatePublicHttpsUrl("https://calendar.google.com/calendar/ical/abc/basic.ics")).not.toBeNull();
+    expect(
+      validatePublicHttpsUrl("https://calendar.google.com/calendar/ical/abc/basic.ics"),
+    ).not.toBeNull();
     expect(validatePublicHttpsUrl("http://calendar.google.com/basic.ics")).toBeNull();
     expect(validatePublicHttpsUrl("https://127.0.0.1/cal.ics")).toBeNull();
     expect(validatePublicHttpsUrl("https://localhost:3000/cal.ics")).toBeNull();
@@ -105,7 +119,7 @@ describe("Agenda Pessoal, Clima & Regras Estritas de Privacidade", () => {
   it("NUNCA vaza nome/telefone de clientes comerciais para Familiares e oculta títulos para Amigos", () => {
     const commercialAppointments = [
       {
-        service_name: "Ensaio Gestante — Cliente Secreto Fulana (+5534999990000)",
+        service_name: "Ensaio Gestante — Cliente Secreto Fulana (+5511999990000)",
         scheduled_time: "14:00:00",
         duration_minutes: 90,
         category: "atendimento",
@@ -162,7 +176,7 @@ describe("Agenda Pessoal, Clima & Regras Estritas de Privacidade", () => {
   it("monta prompt pessoal caloroso com clima real, aniversário e bloqueio de vendas", () => {
     const contact: ResolvedContactRow = {
       id: "c1",
-      phone: "5534999991111",
+      phone: "5511999991111",
       name: "Dona Maria",
       nickname: "Mãe",
       category: "familiar",
@@ -174,7 +188,7 @@ describe("Agenda Pessoal, Clima & Regras Estritas de Privacidade", () => {
 
     const prompt = buildPersonalModePrompt({
       assistantName: "Sofia",
-      ownerName: "Adriano",
+      ownerName: "Carlos",
       contact,
       schedule: {
         status_agora: "ocupado",
@@ -183,7 +197,7 @@ describe("Agenda Pessoal, Clima & Regras Estritas de Privacidade", () => {
         livre_a_partir_de: "15:30",
       },
       weather: {
-        city: "Uberlândia, MG",
+        city: "São Paulo, SP",
         temperatureC: 27,
         apparentTemperatureC: 28,
         conditionPt: describeWmoWeatherCodePt(2),
@@ -200,7 +214,7 @@ describe("Agenda Pessoal, Clima & Regras Estritas de Privacidade", () => {
     });
 
     expect(prompt).toContain("Mãe");
-    expect(prompt).toContain("Adriano");
+    expect(prompt).toContain("Carlos");
     expect(prompt).toContain("PROIBIDO oferecer serviços comerciais");
     expect(prompt).toContain("27°C (parcialmente nublado)");
     expect(prompt).toContain("ANIVERSÁRIO");
@@ -211,7 +225,7 @@ describe("Agenda Pessoal, Clima & Regras Estritas de Privacidade", () => {
   it("diferencia corretamente Mãe, Esposa, Filho(a), Irmão(ã) e Colega com privacidade", () => {
     const csv = [
       "Name,Given Name,Group Membership,Phone 1 - Value,Notes",
-      '"Carlos Trabalho",Carlos,"* myContacts ::: Trabalho","(34) 98888-1234","Colega de trabalho"',
+      '"Carlos Trabalho",Carlos,"* myContacts ::: Trabalho","(11) 98888-1234","Colega de trabalho"',
     ].join("\n");
     const parsed = parseGoogleCsvContacts(csv);
     expect(parsed[0]?.suggestedCategory).toBe("colega");
@@ -243,17 +257,37 @@ describe("Agenda Pessoal, Clima & Regras Estritas de Privacidade", () => {
       expectedProfile: string;
       expectedText: string;
     }> = [
-      { cat: "familiar", rel: "Mãe", expectedProfile: "mae", expectedText: "mãe de Adriano" },
-      { cat: "familiar", rel: "Esposa", expectedProfile: "esposa", expectedText: "Prioridade máxima" },
-      { cat: "familiar", rel: "Filho(a)", expectedProfile: "filho", expectedText: "filho(a) de Adriano" },
-      { cat: "familiar", rel: "Irmão(ã)", expectedProfile: "irmao", expectedText: "irmão(ã) de Adriano" },
-      { cat: "colega", rel: "Colega", expectedProfile: "colega", expectedText: "privacidade de colega" },
+      { cat: "familiar", rel: "Mãe", expectedProfile: "mae", expectedText: "mãe de Carlos" },
+      {
+        cat: "familiar",
+        rel: "Esposa",
+        expectedProfile: "esposa",
+        expectedText: "Prioridade máxima",
+      },
+      {
+        cat: "familiar",
+        rel: "Filho(a)",
+        expectedProfile: "filho",
+        expectedText: "filho(a) de Carlos",
+      },
+      {
+        cat: "familiar",
+        rel: "Irmão(ã)",
+        expectedProfile: "irmao",
+        expectedText: "irmão(ã) de Carlos",
+      },
+      {
+        cat: "colega",
+        rel: "Colega",
+        expectedProfile: "colega",
+        expectedText: "privacidade de colega",
+      },
     ];
 
     for (const c of cases) {
       const row: ResolvedContactRow = {
         id: "id-1",
-        phone: "5534999990001",
+        phone: "5511999990001",
         name: "Teste",
         nickname: null,
         category: c.cat,
@@ -262,20 +296,119 @@ describe("Agenda Pessoal, Clima & Regras Estritas de Privacidade", () => {
         birthday: null,
         personal_notes: null,
       };
-      const behavior = resolveRelationshipBehavior(row, "Adriano");
+      const behavior = resolveRelationshipBehavior(row, "Carlos");
       expect(behavior.profile).toBe(c.expectedProfile);
 
       const prompt = buildPersonalModePrompt({
         assistantName: "Penny",
-        ownerName: "Adriano",
+        ownerName: "Carlos",
         contact: row,
-        schedule: { status_agora: "livre", detalhe_status: "Livre agora", livre_a_partir_de: "Agora" },
+        schedule: {
+          status_agora: "livre",
+          detalhe_status: "Livre agora",
+          livre_a_partir_de: "Agora",
+        },
         weather: null,
-        nowInfo: { dateIso: "2026-12-02", timeHm: "14:00", weekdayPt: "quarta-feira", monthDayMmDd: "12-02" },
+        nowInfo: {
+          dateIso: "2026-12-02",
+          timeHm: "14:00",
+          weekdayPt: "quarta-feira",
+          monthDayMmDd: "12-02",
+        },
       });
       expect(prompt).toContain(behavior.label.toUpperCase());
       expect(prompt).toContain(c.expectedText);
       expect(prompt).toContain("PROIBIDO oferecer serviços comerciais");
     }
+  });
+
+  it("classifica e resolve contatos pessoais mesmo com bot_mode comercial, categoria outro ou duplicata não classificada", async () => {
+    expect(inferCategoryFromRelationshipLabel("Esposa")).toBe("familiar");
+    expect(inferCategoryFromRelationshipLabel("Mãe")).toBe("familiar");
+    expect(inferCategoryFromRelationshipLabel("Colega de faculdade")).toBe("colega");
+    expect(inferCategoryFromRelationshipLabel("Amigo do futebol")).toBe("amigo");
+
+    expect(
+      isPersonalContact({
+        category: "familiar",
+        bot_mode: "comercial",
+        relationship_label: null,
+      }),
+    ).toBe(true);
+    expect(
+      isPersonalContact({
+        category: "outro",
+        bot_mode: "comercial",
+        relationship_label: "Esposa",
+      }),
+    ).toBe(true);
+    expect(
+      isPersonalContact({
+        category: "familiar",
+        bot_mode: "silencioso",
+        relationship_label: "Mãe",
+      }),
+    ).toBe(false);
+
+    // Mock pg Pool: first query returns an unclassified phone match, second returns classified contacts for name fallback
+    const momClassified: ResolvedContactRow = {
+      id: "mom-id",
+      phone: "551199990001",
+      name: "❤️Dona Clara",
+      nickname: "Mami",
+      category: "familiar",
+      relationship_label: "Mãe",
+      bot_mode: "avisar_dono",
+      birthday: null,
+      personal_notes: null,
+    };
+
+    const queriesCalled: string[] = [];
+    const mockPool = {
+      query: async (sql: string) => {
+        queriesCalled.push(sql);
+        if (queriesCalled.length === 1) {
+          // Simulates SQL result with an unclassified "outro/comercial" contact matching phone_last8 first
+          return {
+            rows: [
+              {
+                id: "other-31",
+                phone: "5531999691612",
+                name: "Outro DDD",
+                nickname: null,
+                category: "familiar",
+                relationship_label: "Irmão(ã)",
+                bot_mode: "pessoal",
+                birthday: null,
+                personal_notes: null,
+              },
+              {
+                id: "dup-id",
+                phone: "5511999990002",
+                name: "Contato Duplicado",
+                nickname: null,
+                category: "outro",
+                relationship_label: null,
+                bot_mode: "comercial",
+                birthday: null,
+                personal_notes: null,
+              },
+            ],
+          };
+        }
+        return { rows: [momClassified] };
+      },
+    } as unknown as pg.Pool;
+
+    // Cross-DDD row (31) is rejected for incoming DDD 11, and profile name "Dona Clara🌸" resolves to momClassified
+    const resolved = await resolveContactByPhone(
+      mockPool,
+      "org-1",
+      "551199990002",
+      null,
+      "Dona Clara🌸",
+    );
+    expect(resolved?.id).toBe("mom-id");
+    expect(resolved?.relationship_label).toBe("Mãe");
   });
 });

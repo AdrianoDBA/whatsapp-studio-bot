@@ -1,6 +1,17 @@
 import type pg from "pg";
-import { normalizeBrazilianPhone } from "@/lib/contacts/import-parser";
-import { QUICK_STATUS_LABELS, type OwnerQuickStatus } from "@/lib/contacts/schema";
+import {
+  extractBrazilianDdd,
+  normalizeBrazilianPhone,
+  normalizeContactNameForMatch,
+} from "@/lib/contacts/import-parser";
+import {
+  inferCategoryFromRelationshipLabel,
+  type OwnerQuickStatus,
+  QUICK_STATUS_LABELS,
+} from "@/lib/contacts/schema";
+
+export { inferCategoryFromRelationshipLabel };
+
 import { fetchTodayIcsEvents, type IcsDayEvent } from "./ics-parser";
 import { getCurrentWeatherSummary, type WeatherSummary } from "./weather";
 
@@ -71,7 +82,10 @@ function minutesToHm(total: number): string {
   return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
 }
 
-export function getNowPartsInTimezone(date: Date, timezone = "America/Sao_Paulo"): {
+export function getNowPartsInTimezone(
+  date: Date,
+  timezone = "America/Sao_Paulo",
+): {
   dateIso: string;
   timeHm: string;
   weekdayPt: string;
@@ -102,14 +116,39 @@ export function getNowPartsInTimezone(date: Date, timezone = "America/Sao_Paulo"
 }
 
 /**
+ * Determines whether a contact must be routed exclusively to the Personal Secretary
+ * (even if the user filled only category or relationship_label while leaving bot_mode as 'comercial').
+ */
+export function isPersonalContact(
+  contact:
+    | Pick<ResolvedContactRow, "category" | "bot_mode" | "relationship_label">
+    | null
+    | undefined,
+): boolean {
+  if (!contact || contact.bot_mode === "silencioso") return false;
+  if (contact.bot_mode === "pessoal" || contact.bot_mode === "avisar_dono") return true;
+  if (
+    contact.category === "familiar" ||
+    contact.category === "amigo" ||
+    contact.category === "colega"
+  ) {
+    return true;
+  }
+  return inferCategoryFromRelationshipLabel(contact.relationship_label) !== null;
+}
+
+/**
  * Resolves a contact by exact normalized phone number or by last 8 digits
- * (handling Brazilian numbers with or without the extra 9th digit or country prefix).
+ * (prioritizing classified personal contacts over unclassified duplicates,
+ * guarding against cross-DDD collisions, and falling back to unique exact
+ * multi-word WhatsApp profile name matches when a relative writes from an alternate chip).
  */
 export async function resolveContactByPhone(
   pool: pg.Pool,
   organizationId: string,
   contactPhone: string,
   fallbackPhoneOrJid?: string | null,
+  senderName?: string | null,
 ): Promise<ResolvedContactRow | null> {
   const candidates: string[] = [];
   for (const raw of [contactPhone, fallbackPhoneOrJid]) {
@@ -128,18 +167,75 @@ export async function resolveContactByPhone(
 
   const last8List = Array.from(new Set(candidates.map((c) => c.slice(-8))));
   const primary = candidates[0]!;
+  const incomingDdd =
+    candidates.map((c) => extractBrazilianDdd(c)).find((d): d is string => d !== null) ?? null;
 
   const res = await pool.query(
     `SELECT id, phone, name, nickname, category, relationship_label, bot_mode, birthday::text AS birthday, personal_notes
      FROM public.contacts
      WHERE organization_id = $1
        AND (phone = ANY($2::text[]) OR phone_last8 = ANY($3::text[]))
-     ORDER BY (phone = $4) DESC, (phone = ANY($2::text[])) DESC, updated_at DESC
-     LIMIT 1`,
+     ORDER BY
+       (
+         category IN ('familiar', 'amigo', 'colega')
+         OR bot_mode IN ('pessoal', 'avisar_dono', 'silencioso')
+         OR NULLIF(TRIM(COALESCE(relationship_label, '')), '') IS NOT NULL
+       ) DESC,
+       (phone = $4) DESC,
+       (phone = ANY($2::text[])) DESC,
+       updated_at DESC
+     LIMIT 10`,
     [organizationId, candidates, last8List, primary],
   );
 
-  return (res.rows[0] as ResolvedContactRow | undefined) ?? null;
+  const phoneCandidates = ((res.rows ?? []) as ResolvedContactRow[]).filter((row) => {
+    if (candidates.includes(row.phone)) return true;
+    if (!incomingDdd) return true;
+    const rowDdd = extractBrazilianDdd(normalizeBrazilianPhone(row.phone));
+    return !rowDdd || rowDdd === incomingDdd;
+  });
+
+  const bestByPhone = phoneCandidates[0] ?? null;
+  if (bestByPhone && (isPersonalContact(bestByPhone) || bestByPhone.bot_mode === "silencioso")) {
+    return bestByPhone;
+  }
+
+  // Safe multi-word WhatsApp profile name fallback for personal/silenced contacts calling from an alternate number/SIM
+  const cleanSender = normalizeContactNameForMatch(senderName ?? "");
+  const senderWords = cleanSender.split(" ").filter(Boolean);
+  if (senderWords.length >= 2 && cleanSender.length >= 6) {
+    const personalRes = await pool.query(
+      `SELECT id, phone, name, nickname, category, relationship_label, bot_mode, birthday::text AS birthday, personal_notes
+       FROM public.contacts
+       WHERE organization_id = $1
+         AND (
+           category IN ('familiar', 'amigo', 'colega')
+           OR bot_mode IN ('pessoal', 'avisar_dono')
+           OR NULLIF(TRIM(COALESCE(relationship_label, '')), '') IS NOT NULL
+         )
+       ORDER BY updated_at DESC`,
+      [organizationId],
+    );
+
+    const exactNameMatches = ((personalRes.rows ?? []) as ResolvedContactRow[]).filter(
+      (row) => normalizeContactNameForMatch(row.name) === cleanSender,
+    );
+    if (exactNameMatches.length === 1) {
+      return exactNameMatches[0] ?? bestByPhone;
+    }
+    if (exactNameMatches.length > 1) {
+      const distinctLabels = new Set(
+        exactNameMatches.map(
+          (r) => `${r.category}:${(r.relationship_label || "").trim().toLowerCase()}`,
+        ),
+      );
+      if (distinctLabels.size === 1) {
+        return exactNameMatches[0] ?? bestByPhone;
+      }
+    }
+  }
+
+  return bestByPhone;
 }
 
 /**
@@ -161,8 +257,7 @@ export function buildOwnerScheduleSnapshot(params: {
   const quickStatus = params.settings?.quick_status ?? "automatico";
   const quickUntil = params.settings?.quick_status_until;
   const quickActive =
-    quickStatus !== "automatico" &&
-    (!quickUntil || Date.parse(quickUntil) > nowDate.getTime());
+    quickStatus !== "automatico" && (!quickUntil || Date.parse(quickUntil) > nowDate.getTime());
 
   // Normalize all timed busy blocks for today (never storing client names or phone numbers)
   type BusyBlock = { startMin: number; endMin: number; label: string };
@@ -198,7 +293,10 @@ export function buildOwnerScheduleSnapshot(params: {
     const quickLabel = QUICK_STATUS_LABELS[quickStatus] ?? "Ocupado";
     const freeHint =
       quickUntil && busyNow
-        ? getNowPartsInTimezone(new Date(quickUntil), params.settings?.timezone || "America/Sao_Paulo").timeHm
+        ? getNowPartsInTimezone(
+            new Date(quickUntil),
+            params.settings?.timezone || "America/Sao_Paulo",
+          ).timeHm
         : activeBlock
           ? minutesToHm(activeBlock.endMin)
           : null;
@@ -394,18 +492,26 @@ export function buildPersonalModePrompt(params: {
 
   const lines = [
     `Você é ${params.assistantName}, secretária pessoal e acolhedora de ${params.ownerName}.`,
-    `Quem está falando com você agora no WhatsApp NÃO é cliente comercial: é ${displayTarget}, vínculo: ${rel}.`,
+    `Quem está falando com você agora no WhatsApp NÃO é cliente comercial: é *${params.contact.name}*${
+      params.contact.nickname ? ` (apelido: *${params.contact.nickname}*)` : ""
+    }, seu vínculo com ${params.ownerName} é: *${behavior.label}* (${rel}).`,
     "",
     "=== CONTEXTO DE HOJE ===",
     `- Data e hora atuais: ${params.nowInfo.weekdayPt}, ${params.nowInfo.dateIso}, ${params.nowInfo.timeHm}.`,
     `- ${weatherLine}`,
-    isBirthdayToday ? `- 🎉 HOJE É ANIVERSÁRIO DE ${displayTarget.toUpperCase()}! Dê os parabéns com muito carinho na conversa!` : "",
-    params.contact.personal_notes ? `- Anotações pessoais sobre ${displayTarget}: ${params.contact.personal_notes}` : "",
+    isBirthdayToday
+      ? `- 🎉 HOJE É ANIVERSÁRIO DE ${displayTarget.toUpperCase()}! Dê os parabéns com muito carinho na conversa!`
+      : "",
+    params.contact.personal_notes
+      ? `- Anotações pessoais sobre ${displayTarget}: ${params.contact.personal_notes}`
+      : "",
     "",
     "=== AGENDA E DISPONIBILIDADE DO DONO (RESPEITE ESTAS REGRAS DE PRIVACIDADE) ===",
     `- Status agora: ${params.schedule.status_agora} (${params.schedule.detalhe_status})`,
     `- Livre a partir de: ${params.schedule.livre_a_partir_de ?? "Agora"}`,
-    params.schedule.compromisso_atual ? `- Compromisso atual: ${params.schedule.compromisso_atual}` : "",
+    params.schedule.compromisso_atual
+      ? `- Compromisso atual: ${params.schedule.compromisso_atual}`
+      : "",
     params.schedule.proximos_hoje && params.schedule.proximos_hoje.length > 0
       ? `- Próximos horários de hoje: ${params.schedule.proximos_hoje.map((p) => `${p.horario} (${p.resumo})`).join("; ")}`
       : "",
@@ -415,11 +521,12 @@ export function buildPersonalModePrompt(params: {
     "",
     "=== COMO VOCÊ DEVE CONVERSAR ===",
     `1. Seja humana, afetuosa, leve e natural como quem conhece ${displayTarget} da vida pessoal de ${params.ownerName}. Use o nome/apelido (${displayTarget}) com simpatia.`,
-    "2. PROIBIDO oferecer serviços comerciais, preços, pacotes ou links de venda. Nunca aja como vendedora.",
-    "3. Se perguntar se está ocupado, livre ou onde está, responda usando EXATAMENTE os dados de disponibilidade acima, respeitando a privacidade (jamais cite nomes de clientes ou detalhes confidenciais que não estejam acima).",
-    "4. NÃO seja uma secretária eletrônica fria só pedindo recado! Além de responder ao que a pessoa perguntou, puxe um papo simpático e breve — por exemplo, comentando naturalmente como está o tempo hoje (se houver clima real acima), o dia da semana, ou algo das anotações pessoais — e pergunte se quer deixar algum recado ou combinar algo com ele.",
-    "5. Se a pessoa deixar um recado, pedido ou aviso importante para você repassar, salve com a ferramenta `salvar-registro` (tipo 'anotacao') para ficar guardado no painel.",
-    "6. Respostas curtas, naturais de WhatsApp (2 a 4 frases, sem listas formais longas).",
+    `2. Se ${displayTarget} perguntar "você sabe quem eu sou?" ou qual é a relação com ${params.ownerName}, responda com firmeza e carinho dizendo exatamente quem é (${params.contact.name}${params.contact.nickname ? ` / ${params.contact.nickname}` : ""}, ${behavior.label} de ${params.ownerName}) — NUNCA trate como pessoa desconhecida nem peça para se apresentar.`,
+    "3. PROIBIDO oferecer serviços comerciais, preços, pacotes ou links de venda. Nunca aja como vendedora.",
+    "4. Se perguntar se está ocupado, livre ou onde está, responda usando EXATAMENTE os dados de disponibilidade acima, respeitando a privacidade (jamais cite nomes de clientes ou detalhes confidenciais que não estejam acima).",
+    "5. NÃO seja uma secretária eletrônica fria só pedindo recado! Além de responder ao que a pessoa perguntou, puxe um papo simpático e breve — por exemplo, comentando naturalmente como está o tempo hoje (se houver clima real acima), o dia da semana, ou algo das anotações pessoais — e pergunte se quer deixar algum recado ou combinar algo com ele.",
+    "6. Se a pessoa deixar um recado, pedido ou aviso importante para você repassar, salve com a ferramenta `salvar-registro` (tipo 'anotacao') para ficar guardado no painel.",
+    "7. Respostas curtas, naturais de WhatsApp (2 a 4 frases, sem listas formais longas).",
   ].filter(Boolean);
 
   return lines.join("\n");
@@ -472,10 +579,14 @@ export async function loadPersonalReplyContext(params: {
     }),
   ]);
 
+  const effectiveCategory =
+    params.contact.category !== "outro"
+      ? params.contact.category
+      : (inferCategoryFromRelationshipLabel(params.contact.relationship_label) ?? "amigo");
   const audience =
-    params.contact.category === "familiar"
+    effectiveCategory === "familiar"
       ? "familiar"
-      : params.contact.category === "colega"
+      : effectiveCategory === "colega"
         ? "colega"
         : "amigo";
   const schedule = buildOwnerScheduleSnapshot({

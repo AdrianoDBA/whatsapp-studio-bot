@@ -1,239 +1,212 @@
-# Elite da IA — Template
+# AtendeAI — RAG Pipeline Local, WhatsApp Multi-Agente e Controle do Mac
 
-Template **SaaS multi-tenant** em Next.js 16 + Supabase, feito pra você construir seu produto conversando com o **Claude Code** em português.
+Plataforma completa e auto-hospedável em **Next.js 16 + PostgreSQL (`pgvector`) + Gateway WhatsApp (Baileys v7) + Embeddings Locais**, pronta para empresas, profissionais autônomos e laboratórios de IA.
 
-> Pensado pra leigos. Você descreve o que quer ("quero uma página de pedidos"), o Claude Code constrói seguindo os padrões do template.
-
-## Stack
-
-Next.js 16 (App Router) · TypeScript · Tailwind CSS 4 · shadcn/ui · Supabase (Postgres + Auth + Storage + RLS) · React Hook Form + Zod · Recharts · Vercel AI SDK · Biome
-
-## O que vem pronto
-
-**Autenticação & multi-tenant**
-- Signup, login, recuperação de senha
-- Workspaces (organizações) isolados via Row Level Security do Postgres
-- Convites por email, roles (owner / admin / member)
-
-**Agentes de IA**
-- Agentes nascem de um arquivo que o Claude Code escreve a seu pedido: instruções, modelo e ferramentas (nada de chave no código)
-- Conversa com cada agente, com a resposta chegando aos poucos e o custo de cada uma
-- Base de conhecimento: sobe PDF/texto/planilha e o agente responde com os seus documentos
-- Automações: o agente roda na hora marcada ou quando um sistema de fora chama um webhook
-- Execuções: histórico com o passo a passo de cada rodada e quanto custou
-- Chave de API guardada com AES-256-GCM, cadastrada pelas telas (OpenRouter, Anthropic, OpenAI, Google)
-
-**Interface**
-- Tema escuro com identidade visual já configurada
-- Tela de Início com o que ainda falta configurar e os números de verdade do seu workspace (execuções, gasto do mês, agentes no ar)
-- Configurações de perfil e do workspace (com upload de logo)
-
-**Tooling de desenvolvimento**
-- Padrões do template explicados pro Claude Code em arquivos `CLAUDE.md` espalhados pelo projeto
-- Dockerfile + docker-compose prontos pra deploy em VPS (EasyPanel)
-- Biome (lint + format) e Vitest configurados
-- Documentação detalhada em `docs/` (6 capítulos pra leigos)
+> Tudo roda na sua própria infraestrutura (Mac, Linux ou VPS), com **RAG Pipeline 100% local sem custo por embedding**, multi-agentes no WhatsApp, agenda pessoal separada do comercial, execução segura de tarefas locais em sandbox e proteção por **chave de ativação criptográfica (Ed25519)**.
 
 ---
 
-## Antes de começar
+## Arquitetura Geral
 
-Você precisa ter instalado:
-
-- [ ] **Node.js 22+** ([nodejs.org](https://nodejs.org/) — escolha a versão LTS)
-- [ ] **Git** ([git-scm.com](https://git-scm.com/downloads))
-- [ ] **Claude Code** ([claude.com/claude-code](https://claude.com/claude-code))
-- [ ] Conta gratuita no **Supabase** ([supabase.com](https://supabase.com))
-
-Cheque que está tudo no lugar:
-
-```bash
-node --version    # v22.x.x ou maior
-npm --version     # 10.x.x ou maior
-git --version     # git version 2.x.x
+```mermaid
+flowchart LR
+  Phone["WhatsApp (Celular / Grupos)"] --> GW["Gateway Baileys (:5006) + Auth x-gateway-secret"]
+  GW -->|"Webhook HMAC-SHA256"| Web["Painel & API Next.js 16 (:3000)"]
+  Web -->|"Gate de Licença Ed25519"| Lic["/ativar (.atendeai-license.json)"]
+  Web --> RAG["RAG Pipeline Local (PDF/DOCX/TXT/MD -> 384d pgvector)"]
+  Web --> DB["PostgreSQL + Supabase (RLS Multi-Tenant)"]
+  Web --> LLM["Gemini / OpenAI / Anthropic (Chaves AES-256-GCM)"]
+  Web -->|"Níveis 1/2/3 + 2FA"| Sandbox["Sandbox Mac (~/AtendeAI-Workspace)"]
+  Worker["Worker em Segundo Plano"] -->|"Resumos 19h / Lembretes / Indexação"| DB
 ```
 
-Travou em algum passo? O guia completo de instalação está em [`docs/01-comecando/02-instalando-tudo.md`](./docs/01-comecando/02-instalando-tudo.md).
+---
+
+## Como Cada Módulo Funciona
+
+### 1. RAG Pipeline Completo 100% Local
+- **Ingestão de documentos** ([`lib/knowledge/`](./lib/knowledge/)): faça upload de PDFs, Word (`.docx`), TXT ou Markdown pela tela **Conhecimento**, ou jogue arquivos na pasta `~/AtendeAI-Workspace/inbox-docs/` e rode a receita `sync-inbox-pdfs`.
+- **Embeddings locais sem custo de API** ([`lib/ai/local-embeddings.ts`](./lib/ai/local-embeddings.ts)): utiliza `@huggingface/transformers` com o modelo multilíngue `Xenova/paraphrase-multilingual-MiniLM-L12-v2` (vetores de 384 dimensões cacheados localmente em `.cache/hf-models`), garantindo privacidade total e custo zero na indexação/consulta.
+- **Busca vetorial no PostgreSQL**: os trechos (`chunks`) ficam armazenados com índice vetorial `pgvector`, permitindo aos agentes responder com base nos seus manuais, catálogos e documentos técnicos via chat (`/api/chat`) ou WhatsApp.
+
+### 2. WhatsApp Multi-Agente & Caixa de Entrada
+- **Gateway Baileys v7** ([`whatsapp-gateway/gateway.js`](./whatsapp-gateway/gateway.js)): mantém conexões via QR Code, traduz automaticamente LIDs para telefones reais, preserva o cache de nomes de contatos (`contacts-cache.json`), recupera sessões Signal E2E com erro (`Bad MAC` / `No session record`) e detecta travamentos de fila offline em tempo real.
+- **Equipe de Agentes por Número** ([`lib/whatsapp/routing.ts`](./lib/whatsapp/routing.ts)): configure um agente de **Recepção** e múltiplos **Especialistas** com transferência instantânea na mesma resposta, debounce configurável e suporte a **áudio** (transcrição) e **imagem** (visão).
+- **Painel de Diagnóstico (`/whatsapp`) e Conversas (`/conversas`)**:
+  - Exibe selo ao vivo (**Sincronizado em tempo real** vs alerta de fila offline travada) e botões **Reconectar** e **Renovar QR Code**.
+  - Carrega as 500 mensagens mais recentes em tempo real e permite assumir manualmente o atendimento ou executar comandos slash direto pela tela web.
+
+### 3. Contatos Pessoais, Agenda `.ics` & Rotinas Automáticas
+- **Separação Comercial vs Pessoal** ([`lib/personal/personal-context.ts`](./lib/personal/personal-context.ts)): contatos marcados como **Familiar**, **Amigo** ou **Colega** recebem tratamento humano com bloqueio estrito de oferta comercial e regras de privacidade (nunca vaza nome/telefone de clientes ou compromissos privados).
+- **Agenda `.ics` & Clima**: integra link secreto iCal protegido contra SSRF e previsão do tempo gratuita.
+- **Rotinas em segundo plano** ([`scripts/worker.mjs`](./scripts/worker.mjs)): envia **Resumo Executivo Diário às 19h** para o WhatsApp do responsável, lembretes 24h/2h antes dos agendamentos e follow-ups configuráveis.
+
+### 4. Salas de Comando no WhatsApp & Controle do Mac
+- **Janelas e Grupos Autorizados** ([`lib/computer/group-commands.ts`](./lib/computer/group-commands.ts)): vincule um grupo do WhatsApp a um agente técnico e defina o nível de permissão:
+  - **Nível 1**: receitas prontas (saúde do Mac, Docker, tail de logs, indexação RAG, backup SQL local, Git).
+  - **Nível 2**: diagnóstico local e scripts `.py`/`.js`/`.mjs` restritos a `~/AtendeAI-Workspace/scripts/`.
+  - **Nível 3**: ações administrativas com **confirmação 2FA** por código de 4 dígitos (`CONFIRMAR 1234`) e **Kill-Switch** (`LOCAL_AGENT_ENABLED=false` ou botão no painel).
+- **Atalhos instantâneos** (funcionam no grupo do WhatsApp e no **Painel Web → Conversas**):
+  `/ajuda` · `/status` · `/receitas` · `/rodar <slug>` · `CONFIRMAR <4 dígitos>` · `/cancelar`
+
+### 5. Segurança & Cibersegurança
+- **Licença Criptográfica Offline (Ed25519)**: bloqueia painel, chat/RAG (`/api/chat`), inbox (`/api/whatsapp/inbox`), webhook WhatsApp e QR Code do Gateway enquanto não houver chave `ATD1...` assinada e válida para o computador.
+- **Autenticação Interna no Gateway**: rotas de controle/envio da porta `5006` exigem cabeçalho `x-gateway-secret` validado em tempo constante (`crypto.timingSafeEqual`) e bloqueiam path traversal no `sessionId`.
+- **Webhooks Assinados + Hardening**: assinatura HMAC-SHA256 (`X-Hub-Signature-256`), comparação em tempo constante do `hub.verify_token`, limite de payload (`5 MB`) e headers CSP / HSTS / `X-Frame-Options: DENY`.
+- **Proteção SSRF e Sandbox**: bloqueio de IPs privados/loopback/CGNAT em IPv4 e IPv6 (incluindo mapeamento `::ffff:`), validação DNS anti-rebinding e redirecionamentos manuais no parser `.ics`; ambiente higienizado (`buildSanitizedEnv`) sem vazar chaves para scripts filhos e bloqueio de leitura de `.env`, `creds.json` e chaves privadas.
+- **Cofre de API Keys**: credenciais de IA e SMTP criptografadas em repouso com AES-256-GCM (`ENCRYPTION_KEY`).
 
 ---
 
-## Como começar (~20 minutos)
+## Como Instalar e Usar (Para Quem Baixar do GitHub)
 
-> Tempo realista incluindo criar projeto Supabase (~2 min de provisionamento) e aplicar o schema. Não é "5 min" — é um SaaS completo.
+### Pré-requisitos
+- **Node.js 22+** e **npm 10+**
+- **Git**
+- **Docker Desktop** (para subir o Supabase/PostgreSQL local com `pgvector`) **ou** projeto externo no Supabase
 
-### 1. Extraia o template e instale dependências
-
-1. Baixe o `.zip` do template e extraia numa pasta — pode renomear pra qualquer nome (ex: `meu-saas`).
-2. Abra o terminal **dentro dessa pasta** (no VS Code: `Ctrl+\`` ou **Terminal → New Terminal**; o terminal já abre no diretório certo).
-3. Instale as dependências:
+### Passo 1 — Clonar e instalar dependências
 
 ```bash
+git clone https://github.com/AdrianoDBA/whatsapp-studio-bot.git
+cd whatsapp-studio-bot
 npm install
+npm --prefix whatsapp-gateway install
 ```
 
-4. (Recomendado) Inicialize um repositório Git novo pra você poder versionar seu próprio projeto:
+### Passo 2 — Configurar banco e variáveis de ambiente
+
+Opção assistida (recomendada):
 
 ```bash
-git init
-git add .
-git commit -m "primeiro commit"
+npm run configurar
 ```
 
-> Mais tarde, pra publicar, você cria um repositório no GitHub e dá `git push` — mas isso fica pro guia de [publicação](./docs/04-publicando/).
-
-### 2. Crie um projeto no Supabase
-
-Vá em [supabase.com](https://supabase.com) → **New Project**. Espere ~2 min até ficar pronto. Em **Settings → API**, anote:
-
-- **Project URL** (tipo `https://xxxxx.supabase.co`)
-- **anon (public) key** (começa com `eyJ...`)
-- **Project ID** (a parte `xxxxx` da URL — só precisa pro `npm run types`)
-
-> Você vai ver uma **service_role key** nessa mesma tela. **Não copie.** Este
-> template não usa nenhuma: tudo passa pelas regras de segurança do banco, com
-> a chave `anon`. Uma `service_role` solta num arquivo abre o banco inteiro.
-
-### 3. Configure o `.env.local`
-
-Copie o template de variáveis:
+Ou configuração manual rápida:
 
 ```bash
-# Mac/Linux
 cp .env.example .env.local
-
-# Windows (PowerShell)
-Copy-Item .env.example .env.local
-```
-
-Abra o `.env.local` no seu editor e preencha **as quatro** (são só essas — não existe variável opcional neste template):
-
-```env
-SUPABASE_URL=https://xxxxx.supabase.co
-SUPABASE_ANON_KEY=eyJ...
-DATABASE_URL=postgresql://postgres:SUA-SENHA@db.xxxxx.supabase.co:5432/postgres
-ENCRYPTION_KEY=cole-aqui-a-chave-que-voce-gerar
-```
-
-| Variável | Onde pegar |
-| --- | --- |
-| `SUPABASE_URL` | Settings → API → **Project URL** |
-| `SUPABASE_ANON_KEY` | Settings → API → chave **anon public** |
-| `DATABASE_URL` | Settings → Database → **Connection string** → aba **URI** (troque `[YOUR-PASSWORD]` pela senha do banco) |
-| `ENCRYPTION_KEY` | Você mesmo gera, com o comando abaixo |
-
-A `ENCRYPTION_KEY` é o cadeado que tranca as chaves de API que você cadastra depois pelas telas do app. Gere a sua assim:
-
-```bash
 npm run gerar-chave
 ```
 
-> ⚠️ **Guarde essa chave.** Perder a `ENCRYPTION_KEY` = perder todas as chaves de API cadastradas no app. Não existe recuperação — o conserto é recadastrar uma por uma.
-
-Chave de IA (OpenRouter, Anthropic, OpenAI, Google) e chave de email (Resend) **não ficam no `.env`**: você cadastra pelas telas, com o site já rodando. Enquanto não cadastrar, os emails do app aparecem no log do terminal e as telas de IA avisam que falta configurar.
-
-> ⚠️ Nunca commite o `.env.local`. O `.gitignore` já protege.
-
-### 4. (Opcional) Mude o nome do app
-
-Abra `config/app.config.ts` e edite o campo `name`:
-
-```ts
-export const appConfig = {
-  name: "Meu SaaS",   // ← seu nome aqui
-  // ...
-}
-```
-
-Esse nome aparece no `<title>` da aba, no header, no footer e nos emails.
-
-### 5. Crie as tabelas do banco
+Preencha `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `DATABASE_URL` e a `ENCRYPTION_KEY` gerada no `.env.local`, e crie as tabelas do banco:
 
 ```bash
 npm run migrate
 ```
 
-Pronto. Ele olha a pasta `supabase/migrations/`, vê o que ainda não existe no
-seu banco e cria — na ordem certa, pulando o que já está lá.
-
-> Em produção você nem precisa rodar isso: **o app faz sozinho toda vez que
-> liga**. É pra isso que serve o `DATABASE_URL`.
->
-> Daqui pra frente, toda mudança no banco (criar tabela, adicionar coluna) vira
-> um arquivo novo em `supabase/migrations/`. O Claude Code escreve o arquivo, e
-> `npm run migrate` (ou o próximo deploy) aplica.
->
-> Precisa **zerar o banco** e começar do zero? Cole `supabase/reset-dev.sql` no
-> SQL Editor do Supabase → Run. Depois rode `npm run migrate` de novo.
-
-### 6. Rode o app
+### Passo 3 — Iniciar todo o sistema
 
 ```bash
-npm run dev
+./iniciar.sh
 ```
 
-Abra [http://localhost:3000](http://localhost:3000), clique em **Começar agora**, crie sua conta e seu primeiro workspace.
+Esse comando sobe e supervisiona automaticamente:
+- **Site & API Next.js**: `http://localhost:3000`
+- **Gateway WhatsApp**: `http://127.0.0.1:5006`
+- **Worker de Automações & RAG**: processo em segundo plano
 
-> Quer ver a parte de IA funcionando? Cadastre uma chave em **Configurações →
-> Integrações** e siga [`docs/06-agentes-de-ia/`](./docs/06-agentes-de-ia/01-o-que-e-um-agente.md).
-> Pra testar **automação** na sua máquina, rode `npm run worker` num segundo
-> terminal — o `npm run dev` sobe só o site.
+Para desligar tudo com segurança a qualquer momento:
+
+```bash
+./parar.sh
+```
+
+### Passo 4 — Ativar a Chave de Uso (Senha de Desbloqueio)
+
+Na primeira execução, o sistema redireciona para `http://localhost:3000/ativar` (ou você pode consultar direto no terminal):
+
+1. Descubra o código do seu computador:
+   ```bash
+   npm run codigo-maquina
+   ```
+   *(Saída exemplo: `ATD-XXXX-XXXX-XXXX`)*
+2. Solicite a chave de ativação (`ATD1....`) ao administrador informando esse código.
+3. Ative de uma das duas formas:
+   - **Pelo navegador**: abra `http://localhost:3000/ativar`, cole a chave `ATD1....` e clique em **Desbloquear Sistema neste Computador**.
+   - **Pelo terminal**:
+     ```bash
+     npm run ativar-licenca -- "ATD1.SUA_CHAVE_AQUI"
+     ```
+   A licença fica salva localmente em `.atendeai-license.json` (com permissão `600`, ignorado pelo `.gitignore`).
+
+### Passo 5 — Usar o RAG Pipeline e o WhatsApp
+
+1. Acesse `http://localhost:3000`, crie sua conta e seu workspace.
+2. Em **Configurações → Integrações**, cadastre sua chave de IA (Google Gemini possui camada gratuita, ou use OpenAI/Anthropic).
+3. Em **Conhecimento**, crie uma base e envie seus PDFs/DOCXs/TXTs — o motor gera os embeddings locais e indexa no `pgvector`.
+4. Em **WhatsApp**, clique em **Gerar QR Code** e escaneie com seu celular até aparecer o selo verde **Sincronizado em tempo real**.
+5. Converse com seus agentes pelo painel **Agentes → Conversar** (RAG Chat) ou diretamente pelo **WhatsApp**.
 
 ---
 
-## Travou? Erros comuns
+## Guia do Administrador — Gerar Senhas de Uso pelo Terminal
 
-| Sintoma | Causa provável | Solução |
-| --- | --- | --- |
-| `Failed to fetch` / `Invalid API key` | Chaves erradas no `.env.local` | Confira `SUPABASE_URL` e `SUPABASE_ANON_KEY` e **reinicie** o `npm run dev` |
-| `relation "X" does not exist` | As tabelas não foram criadas | Rode `npm run migrate` |
-| Email de confirmação não chega | Provedor SMTP do Supabase é lento/cai em spam | Cheque spam. Ou desabilite em **Authentication → Email Auth → Confirm email** durante dev |
-| `.env.local` parece ser ignorado | Next.js só carrega o `.env.local` quando o `dev` **inicia** | Derrube com `Ctrl+C` e rode `npm run dev` de novo |
+> **Segurança:** a chave privada mestre que assina as licenças fica **fora do repositório** em `~/.atendeai-vendor/license-private.pem` (com permissão `600`) e **nunca vai para o GitHub**. Apenas o administrador que possui esse arquivo consegue emitir novas senhas válidas.
 
-Mais erros e diagnóstico em [`docs/05-resolvendo-problemas/`](./docs/05-resolvendo-problemas/). Ou cole o erro pro Claude e peça pra debugar.
+Se for sua primeira vez em uma máquina nova de administrador, gere o par de chaves vendor com `openssl` ou Node `crypto.generateKeyPairSync("ed25519")` e atualize `lib/license/public-key.ts` antes de distribuir. Na sua máquina principal já configurada:
+
+### Modo Interativo (Menu no Terminal)
+
+```bash
+./gerar-senha.sh
+# ou:
+npm run gerar-senha
+```
+
+O menu oferece 4 opções em português:
+1. **Gerar nova chave para cliente** — peça ao usuário o código `ATD-XXXX-XXXX-XXXX` (ou use `*` para chave universal), informe o nome e a validade em dias (ex.: `30`, `90`, `365` ou vazio para **Vitalícia**).
+2. **Gerar chave de teste rápida** — cria uma senha de **7 dias** válida em qualquer computador (`*`).
+3. **Listar chaves já emitidas** — consulta o histórico local em `~/.atendeai-vendor/issued-licenses.json`.
+4. **Verificar / inspecionar uma chave (`ATD1...`)** — valida assinatura Ed25519 e data de expiração.
+
+No macOS, a chave gerada é copiada automaticamente para o clipboard (`Cmd + V`) junto com uma mensagem pronta para colar no WhatsApp do cliente.
+
+### Modo Direto (Linha de Comando)
+
+```bash
+# Licença vitalícia vinculada ao computador do usuário:
+npm run gerar-licenca -- --maquina ATD-XXXX-XXXX-XXXX --cliente "Nome do Cliente"
+
+# Licença por 30 dias para um computador específico:
+npm run gerar-licenca -- --maquina ATD-XXXX-XXXX-XXXX --cliente "Nome do Cliente" --dias 30
+
+# Licença de avaliação universal (7 dias em qualquer máquina):
+npm run gerar-licenca -- --maquina "*" --cliente "Avaliação" --dias 7
+
+# Listar histórico de chaves emitidas:
+npm run gerar-licenca -- --listar
+
+# Inspecionar uma chave recebida:
+npm run gerar-licenca -- --inspecionar "ATD1...."
+```
 
 ---
 
-## Como pedir ajuda ao Claude Code
+## Scripts Disponíveis
 
-Abra o Claude Code dentro do projeto (`claude` no terminal) e **fale em PT-BR coloquial** — sem comando especial. Exemplos:
-
-> "Quero adicionar uma página onde meus clientes podem ver pedidos deles."
->
-> "Esse botão de salvar não tá funcionando, dá esse erro: ..."
->
-> "Revisa o que eu mudei antes de eu commitar."
->
-> "Prepara o app pra eu publicar em produção."
-
-O Claude lê os arquivos `CLAUDE.md` espalhados pelo projeto (raiz + `lib/` + `app/` + `components/`) e segue os padrões automaticamente — RLS, multi-tenant, padrão de Server Action, vocabulário leigo nas respostas, etc.
-
-Internamente o Claude usa as **skills do [superpowers](https://github.com/obra/superpowers)** (que vem instalado com o Claude Code) pra disciplina de brainstorm, plano, debug sistemático, code review e verificação de evidência. Você não precisa saber disso — só conversa em português.
-
----
-
-## Documentação completa
-
-Tudo em [`docs/`](./docs/), em ordem:
-
-- [`01-comecando/`](./docs/01-comecando/) — o que é o template, instalação, primeira rodada
-- [`02-criando-funcionalidades/`](./docs/02-criando-funcionalidades/) — como pedir features pro Claude
-- [`03-banco-de-dados/`](./docs/03-banco-de-dados/) — Supabase, multi-tenant, customizar tabelas
-- [`04-publicando/`](./docs/04-publicando/) — preparar pra produção, EasyPanel, domínio + SSL
-- [`05-resolvendo-problemas/`](./docs/05-resolvendo-problemas/) — erros comuns e quando pedir ajuda
-- [`06-agentes-de-ia/`](./docs/06-agentes-de-ia/) — agente, conversa, base de conhecimento e automações
-
-## Scripts disponíveis
-
-| Comando | O que faz |
+| Comando | Descrição |
 | --- | --- |
-| `npm run dev` | Sobe o servidor em `http://localhost:3000` |
-| `npm run build` | Build de produção |
-| `npm run check` | Lint + format (Biome, com fix automático) |
-| `npm run test` | Roda os testes (Vitest) |
-| `npm run migrate` | Cria/atualiza as tabelas do banco |
-| `npm run types` | Regenera `types/supabase.ts` depois de mudar o banco |
-| `npm run verify` | Confere tudo de uma vez: tipos + lint + testes |
-| `npm run worker` | Sobe o segundo programa, o que faz as **automações** rodarem (o `dev` não sobe ele; no servidor ele sobe sozinho) |
-| `npm run gerar-chave` | Sorteia uma `ENCRYPTION_KEY` nova |
-| `npm run semear` | Grava nos workspaces que já existem o agente / base / automação que o Claude Code declarou depois (workspace novo já nasce com tudo; no servidor isso roda sozinho a cada deploy) |
-| `npm run types:local` | O mesmo que `npm run types`, mas lendo do Supabase que roda em Docker na sua máquina |
+| `./iniciar.sh` | Sobe Web (`:3000`), Gateway (`:5006`) e Worker supervisionados |
+| `./parar.sh` | Encerra todos os serviços com segurança |
+| `./gerar-senha.sh` / `npm run gerar-senha` | Abre o gerenciador interativo de senhas de uso (admin) |
+| `npm run ativar-licenca -- "<ATD1...>"` | Ativa a licença pelo terminal no computador do usuário |
+| `npm run codigo-maquina` | Mostra o código da máquina (`ATD-...`) e o status da licença |
+| `npm run configurar` | Assistente de configuração do `.env.local` e banco |
+| `npm run migrate` | Aplica as migrations do Supabase/PostgreSQL (`pgvector`) |
+| `npm run dev` | Sobe apenas o servidor Next.js em modo desenvolvimento |
+| `npm run build` | Compila a versão de produção |
+| `npm run typecheck` | Verifica tipagem TypeScript |
+| `npm run lint` | Roda análise estática Biome |
+| `npm run test` | Executa toda a suíte de testes Vitest |
+
+---
+
+## Solução de Problemas Comuns
+
+| Sintoma | Solução |
+| --- | --- |
+| Sistema redireciona para `/ativar` ou retorna `403` no chat/inbox | Ative uma chave `ATD1...` em `/ativar` ou rode `npm run ativar-licenca -- "<CHAVE>"` |
+| WhatsApp conectado mas sem resposta no celular | Abra `/whatsapp`; se aparecer alerta de fila offline travada, clique em **Renovar QR Code** |
+| Porta `5006` aberta no navegador mostra página de status | Normal — o painel principal fica em `http://localhost:3000` (há um botão direto na página) |
+| Erro de chave de IA / cota no chat | Cadastre ou troque a chave em **Configurações → Integrações** |

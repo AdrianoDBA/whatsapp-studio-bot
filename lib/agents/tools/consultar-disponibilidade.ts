@@ -99,7 +99,7 @@ export const consultarDisponibilidade = defineTool({
       const dayRule = rulesList.find((r) => r.day_of_week === dow);
 
       // If workspace configured rules and marked day inactive, skip it
-      if (rulesList.length > 0 && (!dayRule || !dayRule.is_active)) {
+      if (rulesList.length > 0 && !dayRule?.is_active) {
         continue;
       }
 
@@ -115,8 +115,7 @@ export const consultarDisponibilidade = defineTool({
       for (let t = startMins; t + stepMins <= endMins; t += stepMins) {
         const hhmm = fromMinutes(t);
         const conflict = bookedList.some(
-          (ap) =>
-            ap.scheduled_date === dateStr && ap.scheduled_time.slice(0, 5) === hhmm,
+          (ap) => ap.scheduled_date === dateStr && ap.scheduled_time.slice(0, 5) === hhmm,
         );
         if (!conflict) {
           freeSlots.push(`${dateStr} às ${hhmm}`);

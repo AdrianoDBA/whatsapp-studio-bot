@@ -8,12 +8,14 @@ mkdir -p "$DIR/logs"
 HEADLESS=0
 DEV_MODE=0
 FORCE_REBUILD=0
+FOREGROUND=0
 
 for arg in "$@"; do
   case "$arg" in
     --headless) HEADLESS=1 ;;
     --dev) DEV_MODE=1 ;;
     --rebuild) FORCE_REBUILD=1 ;;
+    --foreground) FOREGROUND=1 ;;
   esac
 done
 
@@ -113,9 +115,6 @@ compute_build_hash() {
 
 cleanup_on_exit() {
   rm -f "$DIR/logs/iniciar.pid"
-  if [ -n "${NEXT_CHILD_PID:-}" ] && kill -0 "$NEXT_CHILD_PID" 2>/dev/null; then
-    kill -TERM "$NEXT_CHILD_PID" 2>/dev/null || true
-  fi
 }
 
 echo ""
@@ -135,6 +134,7 @@ node "$DIR/scripts/verificar-licenca.mjs" || true
 # 2. Instância única: encerra graciosamente qualquer execução anterior
 echo "🧹 [1/5] Verificando instâncias anteriores..."
 stop_pid_file "$DIR/logs/iniciar.pid"
+stop_pid_file "$DIR/logs/web.supervisor.pid"
 stop_pid_file "$DIR/logs/gateway.supervisor.pid"
 stop_pid_file "$DIR/logs/worker.supervisor.pid"
 stop_pid_file "$DIR/logs/caffeinate.pid"
@@ -248,6 +248,9 @@ fi
 
 # Carrega .env e .env.local ANTES de subir Gateway, Worker e Next.js (mesmo APP_SECRET e PORT=3000 em todos)
 set -a
+[ -f "$DIR/.env" ] && chmod 600 "$DIR/.env" 2>/dev/null || true
+[ -f "$DIR/.env.local" ] && chmod 600 "$DIR/.env.local" 2>/dev/null || true
+[ -d "$DIR/whatsapp-gateway/auth_session" ] && chmod 700 "$DIR/whatsapp-gateway/auth_session" 2>/dev/null || true
 [ -f "$DIR/.env" ] && source "$DIR/.env"
 [ -f "$DIR/.env.local" ] && source "$DIR/.env.local"
 set +a
@@ -258,6 +261,7 @@ export no_proxy="$NO_PROXY"
 
 echo "📱 [4/5] Iniciando Gateway WhatsApp (5006) e Worker (logs/worker.log)..."
 nohup bash -c '
+  trap "" INT HUP
   while true; do
     node "'"$DIR"'/whatsapp-gateway/gateway.js" >> "'"$DIR"'/logs/gateway.log" 2>&1 || true
     sleep 3
@@ -268,6 +272,7 @@ echo "$GW_SUP_PID" > "$DIR/logs/gateway.supervisor.pid"
 disown -h "$GW_SUP_PID" 2>/dev/null || disown "$GW_SUP_PID" 2>/dev/null || true
 
 nohup bash -c '
+  trap "" INT HUP
   cd "'"$DIR"'"
   while true; do
     npm run worker >> "'"$DIR"'/logs/worker.log" 2>&1 || true
@@ -278,43 +283,19 @@ WK_SUP_PID=$!
 echo "$WK_SUP_PID" > "$DIR/logs/worker.supervisor.pid"
 disown -h "$WK_SUP_PID" 2>/dev/null || disown "$WK_SUP_PID" 2>/dev/null || true
 
-(
-  for _ in $(seq 1 60); do
-    if port_open "127.0.0.1" 3000; then
-      break
-    fi
-    sleep 0.5
-  done
-  curl --noproxy "*" -s -X POST "http://127.0.0.1:5006/health-sync" >/dev/null 2>&1 || true
-  if [ "$HEADLESS" != "1" ]; then
-    if command -v open >/dev/null 2>&1; then
-      open "http://localhost:3000"
-    elif command -v xdg-open >/dev/null 2>&1; then
-      xdg-open "http://localhost:3000"
-    fi
-  fi
-) &
-
-echo "🌐 [5/5] Subindo Servidor Web na porta 3000..."
-echo ""
-echo "=========================================================="
-echo "  TUDO PRONTO! SERVIÇOS NO AR:"
-echo "  👉 Painel Web:          http://localhost:3000"
-echo "  👉 WhatsApp Gateway:    http://127.0.0.1:5006"
-echo "  👉 Worker Automações:   logs/worker.log"
-echo "  👉 Para encerrar tudo: ./parar.sh"
-echo "=========================================================="
-echo ""
-
+echo "🌐 [5/5] Subindo Servidor Web na porta 3000 (supervisionado em segundo plano)..."
 if [ "$DEV_MODE" = "1" ]; then
-  while true; do
-    rm -f "$DIR/.next/dev/lock"
-    npm run dev &
-    NEXT_CHILD_PID=$!
-    wait "$NEXT_CHILD_PID" || true
-    echo "⚠️  Servidor Web dev encerrado — reiniciando em 2s..."
-    sleep 2
-  done
+  nohup bash -c '
+    trap "" INT HUP
+    cd "'"$DIR"'"
+    while true; do
+      rm -f "'"$DIR"'/.next/dev/lock"
+      npm run dev >> "'"$DIR"'/logs/web.log" 2>&1 || true
+      echo "⚠️  Servidor Web dev encerrado — reiniciando em 2s..." >> "'"$DIR"'/logs/web.log"
+      sleep 2
+    done
+  ' </dev/null >/dev/null 2>&1 &
+  WEB_SUP_PID=$!
 else
   if [ -f "$DIR/.next/standalone/server.js" ]; then
     mkdir -p "$DIR/.next/standalone/.next" "$DIR/.next/standalone/node_modules"
@@ -327,20 +308,82 @@ else
         ln -s "$DIR/node_modules/$native_pkg" "$DIR/.next/standalone/node_modules/$native_pkg"
       fi
     done
-    while true; do
-      PORT=3000 HOSTNAME=0.0.0.0 NODE_ENV=production node "$DIR/.next/standalone/server.js" > >(tee -a "$DIR/logs/web.log") 2>&1 &
-      NEXT_CHILD_PID=$!
-      wait "$NEXT_CHILD_PID" || true
-      echo "⚠️  Servidor Web encerrado — reiniciando em 2s..."
-      sleep 2
-    done
+    nohup bash -c '
+      trap "" INT HUP
+      cd "'"$DIR"'"
+      while true; do
+        PORT=3000 HOSTNAME=0.0.0.0 NODE_ENV=production node "'"$DIR"'/.next/standalone/server.js" >> "'"$DIR"'/logs/web.log" 2>&1 || true
+        echo "⚠️  Servidor Web encerrado — reiniciando em 2s..." >> "'"$DIR"'/logs/web.log"
+        sleep 2
+      done
+    ' </dev/null >/dev/null 2>&1 &
+    WEB_SUP_PID=$!
   else
-    while true; do
-      NODE_ENV=production npx next start -H 0.0.0.0 -p 3000 > >(tee -a "$DIR/logs/web.log") 2>&1 &
-      NEXT_CHILD_PID=$!
-      wait "$NEXT_CHILD_PID" || true
-      echo "⚠️  Servidor Web encerrado — reiniciando em 2s..."
-      sleep 2
-    done
+    nohup bash -c '
+      trap "" INT HUP
+      cd "'"$DIR"'"
+      while true; do
+        NODE_ENV=production npx next start -H 0.0.0.0 -p 3000 >> "'"$DIR"'/logs/web.log" 2>&1 || true
+        echo "⚠️  Servidor Web encerrado — reiniciando em 2s..." >> "'"$DIR"'/logs/web.log"
+        sleep 2
+      done
+    ' </dev/null >/dev/null 2>&1 &
+    WEB_SUP_PID=$!
   fi
+fi
+echo "$WEB_SUP_PID" > "$DIR/logs/web.supervisor.pid"
+disown -h "$WEB_SUP_PID" 2>/dev/null || disown "$WEB_SUP_PID" 2>/dev/null || true
+
+gw_ready=0
+web_ready=0
+for _ in $(seq 1 70); do
+  if [ "$gw_ready" = "0" ] && port_open "127.0.0.1" 5006; then
+    gw_ready=1
+  fi
+  if [ "$web_ready" = "0" ] && port_open "127.0.0.1" 3000 && curl --noproxy "*" -fsS "http://127.0.0.1:3000/api/health" >/dev/null 2>&1; then
+    web_ready=1
+  fi
+  if [ "$gw_ready" = "1" ] && [ "$web_ready" = "1" ]; then
+    break
+  fi
+  sleep 0.5
+done
+
+if [ "$gw_ready" != "1" ] || [ "$web_ready" != "1" ]; then
+  echo ""
+  echo "❌ Falha ao confirmar todos os serviços no ar (gateway=$gw_ready, web=$web_ready)."
+  if [ "$gw_ready" != "1" ]; then
+    echo "--- Últimas linhas de logs/gateway.log ---"
+    tail -n 20 "$DIR/logs/gateway.log" 2>/dev/null || true
+  fi
+  if [ "$web_ready" != "1" ]; then
+    echo "--- Últimas linhas de logs/web.log ---"
+    tail -n 20 "$DIR/logs/web.log" 2>/dev/null || true
+  fi
+  exit 1
+fi
+
+curl --noproxy "*" -s -X POST "http://127.0.0.1:5006/health-sync" >/dev/null 2>&1 || true
+if [ "$HEADLESS" != "1" ]; then
+  if command -v open >/dev/null 2>&1; then
+    open "http://localhost:3000"
+  elif command -v xdg-open >/dev/null 2>&1; then
+    xdg-open "http://localhost:3000"
+  fi
+fi
+
+echo ""
+echo "=========================================================="
+echo "  TUDO PRONTO! SERVIÇOS NO AR (SEGUNDO PLANO):"
+echo "  👉 Painel Web:          http://localhost:3000"
+echo "  👉 WhatsApp Gateway:    http://127.0.0.1:5006"
+echo "  👉 Worker Automações:   logs/worker.log"
+echo "  👉 Logs em tempo real:  tail -f logs/web.log logs/gateway.log"
+echo "  👉 Pode fechar o Terminal sem derrubar o bot!"
+echo "  👉 Para encerrar tudo: ./parar.sh"
+echo "=========================================================="
+echo ""
+
+if [ "$FOREGROUND" = "1" ]; then
+  tail -f "$DIR/logs/web.log" "$DIR/logs/gateway.log"
 fi

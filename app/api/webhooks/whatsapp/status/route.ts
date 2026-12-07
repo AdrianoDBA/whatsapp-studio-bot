@@ -39,7 +39,7 @@ export async function POST(req: Request) {
              connected_at = COALESCE($2, NOW()),
              qr_code = NULL,
              updated_at = NOW()
-         WHERE organization_id = $3`,
+         WHERE session_key = $3 OR organization_id::text = $3`,
         [connectedNumber || null, lastConnected || new Date().toISOString(), sessionId],
       );
     } else if (status === "disconnected") {
@@ -50,7 +50,7 @@ export async function POST(req: Request) {
              connected_at = NULL,
              qr_code = NULL,
              updated_at = NOW()
-         WHERE organization_id = $1`,
+         WHERE session_key = $1 OR organization_id::text = $1`,
         [sessionId],
       );
     }

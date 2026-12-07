@@ -4,11 +4,17 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import type { ActionResult } from "@/lib/action-result";
 import { requireOrgRole } from "@/lib/auth/guards";
+import {
+  coletarDadosResumoDiario,
+  formatarResumoDiarioTexto,
+} from "@/lib/automation/daily-summary";
 import { systemPool } from "@/lib/automation/pg";
 import { logError } from "@/lib/logger";
 import { createClient } from "@/lib/supabase/server";
+import { gatewayAuthHeaders, getGatewayUrl } from "./gateway-client";
+import { notificarDonoWhatsApp } from "./send";
 
-const GATEWAY_URL = process.env.WHATSAPP_GATEWAY_URL || "http://127.0.0.1:5006";
+const GATEWAY_URL = getGatewayUrl();
 
 const cloudApiSchema = z.object({
   phoneNumberId: z.string().min(5, "Phone Number ID inválido"),
@@ -69,7 +75,7 @@ export async function solicitarQrCodeAction({
     try {
       const res = await fetch(`${GATEWAY_URL}/session/${encodeURIComponent(sessionKey)}/qr`, {
         method: "GET",
-        headers: { "Content-Type": "application/json" },
+        headers: gatewayAuthHeaders({ "Content-Type": "application/json" }),
         cache: "no-store",
       });
 
@@ -110,11 +116,27 @@ export async function solicitarQrCodeAction({
         sessionKey,
       },
     };
-  } catch (e: any) {
+  } catch (e: unknown) {
     logError("whatsapp.solicitarQrCodeAction", e);
-    return { ok: false, error: e.message || "Erro ao gerar QR code de conexão." };
+    return {
+      ok: false,
+      error: e instanceof Error ? e.message : "Erro ao gerar QR code de conexão.",
+    };
   }
 }
+
+export type WhatsAppSessionHealthStatus = {
+  status: string;
+  isConnected: boolean;
+  wsOpen: boolean;
+  receivedPendingNotifications: boolean;
+  syncStuck: boolean;
+  needsQrRepair: boolean;
+  decryptFailures: number;
+  phoneNumber?: string | null;
+  qrCode?: string | null;
+  sessionKey: string;
+};
 
 export async function consultarStatusWhatsAppAction({
   orgSlug,
@@ -124,15 +146,7 @@ export async function consultarStatusWhatsAppAction({
   orgSlug: string;
   instanceId?: string;
   sessionKey?: string;
-}): Promise<
-  ActionResult<{
-    status: string;
-    isConnected: boolean;
-    phoneNumber?: string | null;
-    qrCode?: string | null;
-    sessionKey: string;
-  }>
-> {
+}): Promise<ActionResult<WhatsAppSessionHealthStatus>> {
   try {
     const { org } = await requireOrgRole({ orgSlug, roles: ["owner", "admin"] });
     const supabase = await createClient();
@@ -144,20 +158,43 @@ export async function consultarStatusWhatsAppAction({
     );
 
     let isConnected = false;
+    let wsOpen = false;
+    let receivedPendingNotifications = false;
+    let syncStuck = false;
+    let needsQrRepair = false;
+    let decryptFailures = 0;
     let phoneNumber: string | null = null;
     let qrCode: string | null = null;
     let currentStatus = "disconnected";
+    let gatewayResponded = false;
 
     try {
       const res = await fetch(`${GATEWAY_URL}/session/${encodeURIComponent(sessionKey)}/status`, {
         method: "GET",
-        headers: { "Content-Type": "application/json" },
+        headers: gatewayAuthHeaders({ "Content-Type": "application/json" }),
         cache: "no-store",
+        signal: AbortSignal.timeout(5_000),
       });
 
       if (res.ok) {
-        const body = await res.json();
+        gatewayResponded = true;
+        const body = (await res.json()) as {
+          connected?: boolean;
+          status?: string;
+          wsOpen?: boolean;
+          receivedPendingNotifications?: boolean;
+          syncStuck?: boolean;
+          needsQrRepair?: boolean;
+          decryptFailures?: number;
+          connectedNumber?: string | null;
+          qr?: string | null;
+        };
         isConnected = Boolean(body.connected || body.status === "connected");
+        wsOpen = Boolean(body.wsOpen);
+        receivedPendingNotifications = Boolean(body.receivedPendingNotifications);
+        syncStuck = Boolean(body.syncStuck);
+        needsQrRepair = Boolean(body.needsQrRepair);
+        decryptFailures = Number(body.decryptFailures || 0);
         currentStatus = isConnected ? "connected" : body.status || "disconnected";
         phoneNumber = body.connectedNumber || null;
         qrCode = body.qr || null;
@@ -167,20 +204,47 @@ export async function consultarStatusWhatsAppAction({
     }
 
     if (isConnected) {
-      await supabase.from("whatsapp_instances").upsert(
-        {
-          organization_id: org.id,
-          session_key: sessionKey,
-          provider: "baileys",
-          status: "connected",
-          phone_number: phoneNumber,
-          qr_code: null,
-          connected_at: new Date().toISOString(),
+      const { data: existingInst } = await supabase
+        .from("whatsapp_instances")
+        .select("status, phone_number")
+        .eq("organization_id", org.id)
+        .eq("session_key", sessionKey)
+        .maybeSingle();
+
+      const statusChanged = existingInst?.status !== "connected";
+      const phoneChanged = Boolean(phoneNumber && existingInst?.phone_number !== phoneNumber);
+
+      if (!existingInst || statusChanged || phoneChanged) {
+        await supabase.from("whatsapp_instances").upsert(
+          {
+            organization_id: org.id,
+            session_key: sessionKey,
+            provider: "baileys",
+            status: "connected",
+            phone_number: phoneNumber ?? existingInst?.phone_number ?? null,
+            qr_code: null,
+            connected_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: "organization_id,session_key" },
+        );
+        revalidatePath(`/app/${orgSlug}/whatsapp`);
+      }
+    } else if (gatewayResponded && currentStatus === "disconnected") {
+      const { data: updatedRows } = await supabase
+        .from("whatsapp_instances")
+        .update({
+          status: "disconnected",
           updated_at: new Date().toISOString(),
-        },
-        { onConflict: "organization_id,session_key" },
-      );
-      revalidatePath(`/app/${orgSlug}/whatsapp`);
+        })
+        .eq("organization_id", org.id)
+        .eq("session_key", sessionKey)
+        .eq("status", "connected")
+        .select("id");
+
+      if ((updatedRows?.length ?? 0) > 0) {
+        revalidatePath(`/app/${orgSlug}/whatsapp`);
+      }
     }
 
     return {
@@ -188,14 +252,163 @@ export async function consultarStatusWhatsAppAction({
       data: {
         status: currentStatus,
         isConnected,
+        wsOpen,
+        receivedPendingNotifications,
+        syncStuck,
+        needsQrRepair,
+        decryptFailures,
         phoneNumber,
         qrCode,
         sessionKey,
       },
     };
-  } catch (e: any) {
+  } catch (e: unknown) {
     logError("whatsapp.consultarStatusAction", e);
-    return { ok: false, error: e.message || "Erro ao consultar status do WhatsApp." };
+    return {
+      ok: false,
+      error: e instanceof Error ? e.message : "Erro ao consultar status do WhatsApp.",
+    };
+  }
+}
+
+/**
+ * Triggers a clean WebSocket reconnect in the Baileys Gateway without removing pairing keys.
+ */
+export async function reconectarWhatsAppAction({
+  orgSlug,
+  instanceId,
+  sessionKey: explicitSessionKey,
+}: {
+  orgSlug: string;
+  instanceId?: string;
+  sessionKey?: string;
+}): Promise<ActionResult<{ sessionKey: string }>> {
+  try {
+    const { org } = await requireOrgRole({ orgSlug, roles: ["owner", "admin"] });
+    const supabase = await createClient();
+    const sessionKey = await resolveSessionKeyForOrg(
+      supabase,
+      org.id,
+      instanceId,
+      explicitSessionKey,
+    );
+
+    const res = await fetch(`${GATEWAY_URL}/session/${encodeURIComponent(sessionKey)}/reconnect`, {
+      method: "POST",
+      headers: gatewayAuthHeaders({ "Content-Type": "application/json" }),
+      signal: AbortSignal.timeout(10_000),
+    });
+
+    if (!res.ok) {
+      return { ok: false, error: `Gateway respondeu HTTP ${res.status} ao reconectar.` };
+    }
+
+    revalidatePath(`/app/${orgSlug}/whatsapp`);
+    return { ok: true, data: { sessionKey } };
+  } catch (e: unknown) {
+    logError("whatsapp.reconectarWhatsAppAction", e);
+    return {
+      ok: false,
+      error: e instanceof Error ? e.message : "Erro ao solicitar reconexão ao Gateway.",
+    };
+  }
+}
+
+/**
+ * Clears old linked-device pairing (preserving contacts cache) and requests a fresh QR Code.
+ */
+export async function renovarQrWhatsAppAction({
+  orgSlug,
+  instanceId,
+  sessionKey: explicitSessionKey,
+}: {
+  orgSlug: string;
+  instanceId?: string;
+  sessionKey?: string;
+}): Promise<ActionResult<{ qrCode: string; status: string; sessionKey: string }>> {
+  try {
+    const { org } = await requireOrgRole({ orgSlug, roles: ["owner", "admin"] });
+    const supabase = await createClient();
+    const sessionKey = await resolveSessionKeyForOrg(
+      supabase,
+      org.id,
+      instanceId,
+      explicitSessionKey,
+    );
+
+    await fetch(`${GATEWAY_URL}/session/${encodeURIComponent(sessionKey)}/disconnect`, {
+      method: "POST",
+      headers: gatewayAuthHeaders({ "Content-Type": "application/json" }),
+      signal: AbortSignal.timeout(10_000),
+    }).catch((err) => {
+      logError("whatsapp.renovarQrDisconnect", err);
+    });
+
+    const updateQuery = supabase
+      .from("whatsapp_instances")
+      .update({
+        status: "qr_ready",
+        qr_code: null,
+        phone_number: null,
+        connected_at: null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("organization_id", org.id);
+
+    if (instanceId) {
+      await updateQuery.eq("id", instanceId);
+    } else {
+      await updateQuery.eq("session_key", sessionKey);
+    }
+
+    let qrCode = "";
+    let status = "qr_ready";
+    try {
+      const qrRes = await fetch(`${GATEWAY_URL}/session/${encodeURIComponent(sessionKey)}/qr`, {
+        method: "GET",
+        headers: gatewayAuthHeaders({ "Content-Type": "application/json" }),
+        cache: "no-store",
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (qrRes.ok) {
+        const body = (await qrRes.json()) as {
+          qr?: string | null;
+          qr_code?: string | null;
+          connected?: boolean;
+          status?: string;
+        };
+        qrCode = body.qr || body.qr_code || "";
+        if (body.connected || body.status === "connected") {
+          status = "connected";
+        }
+      }
+    } catch (qrErr) {
+      logError("whatsapp.renovarQrFetch", qrErr);
+    }
+
+    if (qrCode) {
+      await supabase
+        .from("whatsapp_instances")
+        .update({ qr_code: qrCode, status: "qr_ready", updated_at: new Date().toISOString() })
+        .eq("organization_id", org.id)
+        .eq("session_key", sessionKey);
+    }
+
+    revalidatePath(`/app/${orgSlug}/whatsapp`);
+    return {
+      ok: true,
+      data: {
+        qrCode,
+        status,
+        sessionKey,
+      },
+    };
+  } catch (e: unknown) {
+    logError("whatsapp.renovarQrWhatsAppAction", e);
+    return {
+      ok: false,
+      error: e instanceof Error ? e.message : "Erro ao renovar QR Code do WhatsApp.",
+    };
   }
 }
 
@@ -221,7 +434,7 @@ export async function desconectarWhatsAppAction({
     try {
       await fetch(`${GATEWAY_URL}/session/${encodeURIComponent(sessionKey)}/disconnect`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: gatewayAuthHeaders({ "Content-Type": "application/json" }),
       });
     } catch (e) {
       logError("whatsapp.gatewayDisconnect", e);
@@ -246,9 +459,9 @@ export async function desconectarWhatsAppAction({
 
     revalidatePath(`/app/${orgSlug}/whatsapp`);
     return { ok: true };
-  } catch (e: any) {
+  } catch (e: unknown) {
     logError("whatsapp.desconectarAction", e);
-    return { ok: false, error: e.message || "Erro ao desconectar WhatsApp." };
+    return { ok: false, error: e instanceof Error ? e.message : "Erro ao desconectar WhatsApp." };
   }
 }
 
@@ -297,9 +510,12 @@ export async function salvarCloudApiAction({
 
     revalidatePath(`/app/${orgSlug}/whatsapp`);
     return { ok: true };
-  } catch (e: any) {
+  } catch (e: unknown) {
     logError("whatsapp.salvarCloudApiAction", e);
-    return { ok: false, error: e.message || "Falha ao configurar Meta Cloud API." };
+    return {
+      ok: false,
+      error: e instanceof Error ? e.message : "Falha ao configurar Meta Cloud API.",
+    };
   }
 }
 
@@ -378,9 +594,9 @@ export async function alternarBotAction({
     revalidatePath(`/app/${orgSlug}/dashboard`);
 
     return { ok: true, data: { enabled } };
-  } catch (e: any) {
+  } catch (e: unknown) {
     logError("whatsapp.alternarBotAction", e);
-    return { ok: false, error: e.message || "Erro ao alterar status do bot." };
+    return { ok: false, error: e instanceof Error ? e.message : "Erro ao alterar status do bot." };
   }
 }
 
@@ -527,7 +743,7 @@ export async function removerInstanciaWhatsAppAction({
     try {
       await fetch(`${GATEWAY_URL}/session/${encodeURIComponent(target.session_key)}/disconnect`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: gatewayAuthHeaders({ "Content-Type": "application/json" }),
       });
     } catch {
       // Best effort gateway cleanup
@@ -607,10 +823,72 @@ export async function salvarNotificacoesDonoAction(
       return { ok: false, error: "Não foi possível salvar as preferências de notificação." };
     }
 
+    // Sincroniza o agendamento "resumo-diario" (19h) para rodar em modo REAL
+    // quando o resumo diário às 19h estiver habilitado e houver número de destino.
+    try {
+      const pool = systemPool();
+      if (parsed.data.notifyDailySummary && cleanedPhone) {
+        await pool.query(
+          `UPDATE public.schedules
+           SET is_active = true,
+               modo = 'real',
+               updated_at = now()
+           WHERE organization_id = $1 AND slug = 'resumo-diario'`,
+          [org.id],
+        );
+      } else if (!parsed.data.notifyDailySummary) {
+        await pool.query(
+          `UPDATE public.schedules
+           SET is_active = false,
+               updated_at = now()
+           WHERE organization_id = $1 AND slug = 'resumo-diario'`,
+          [org.id],
+        );
+      }
+    } catch (syncErr) {
+      logError("whatsapp.syncResumoDiarioSchedule", syncErr);
+    }
+
     revalidatePath(`/app/${parsed.data.orgSlug}/whatsapp`);
+    revalidatePath(`/app/${parsed.data.orgSlug}/automacoes`);
     return { ok: true };
   } catch (err) {
     logError("whatsapp.salvarNotificacoesDonoAction", err);
     return { ok: false, error: "Erro ao salvar notificações do responsável." };
+  }
+}
+
+/**
+ * Gera agora mesmo o resumo diário real dos atendimentos e envia no WhatsApp do
+ * responsável para testar o funcionamento sem precisar esperar as 19h.
+ */
+export async function testarResumoDiarioAgoraAction(
+  orgSlug: string,
+): Promise<ActionResult<{ preview: string }>> {
+  try {
+    const { org } = await requireOrgRole({ orgSlug, roles: ["owner", "admin"] });
+    const snapshot = await coletarDadosResumoDiario(org.id);
+    const texto = formatarResumoDiarioTexto(snapshot);
+
+    const envio = await notificarDonoWhatsApp({
+      organizationId: org.id,
+      kind: "daily_summary",
+      text: texto,
+    });
+
+    if (!envio.ok) {
+      return { ok: false, error: envio.error };
+    }
+    if (envio.skipped) {
+      return {
+        ok: false,
+        error: `Resumo não enviado porque a opção está desligada (${envio.skipped}). Salve com "Resumo diário às 19h" marcado.`,
+      };
+    }
+
+    return { ok: true, data: { preview: texto } };
+  } catch (err) {
+    logError("whatsapp.testarResumoDiarioAgoraAction", err);
+    return { ok: false, error: "Não foi possível gerar e enviar o resumo diário agora." };
   }
 }

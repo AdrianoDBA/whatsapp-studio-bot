@@ -63,6 +63,7 @@ stop_pattern() {
 echo "🛑 Encerrando todos os serviços do AtendeAI..."
 
 stop_pid_file "$DIR/logs/iniciar.pid"
+stop_pid_file "$DIR/logs/web.supervisor.pid"
 stop_pid_file "$DIR/logs/gateway.supervisor.pid"
 stop_pid_file "$DIR/logs/worker.supervisor.pid"
 stop_pid_file "$DIR/logs/caffeinate.pid"

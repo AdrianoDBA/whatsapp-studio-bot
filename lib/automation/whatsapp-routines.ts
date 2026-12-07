@@ -21,7 +21,10 @@ export function estaNaJanelaLembrete(params: {
   if (!Number.isFinite(targetMs)) return false;
   const diffMinutes = (targetMs - params.nowMs) / 60_000;
   const center = params.targetHours * 60;
-  return diffMinutes >= center - params.toleranceMinutes && diffMinutes <= center + params.toleranceMinutes;
+  return (
+    diffMinutes >= center - params.toleranceMinutes &&
+    diffMinutes <= center + params.toleranceMinutes
+  );
 }
 
 export function formatarMensagemLembrete(params: {
@@ -90,13 +93,16 @@ export async function executarRotinasWhatsApp(): Promise<{
     );
 
     for (const ap of apRes.rows) {
-      if (!ap.reminder_24h_sent_at && estaNaJanelaLembrete({
-        scheduledDate: ap.scheduled_date,
-        scheduledTime: ap.scheduled_time,
-        nowMs,
-        targetHours: 24,
-        toleranceMinutes: 60,
-      })) {
+      if (
+        !ap.reminder_24h_sent_at &&
+        estaNaJanelaLembrete({
+          scheduledDate: ap.scheduled_date,
+          scheduledTime: ap.scheduled_time,
+          nowMs,
+          targetHours: 24,
+          toleranceMinutes: 60,
+        })
+      ) {
         const text = formatarMensagemLembrete({
           clientName: ap.client_name,
           serviceName: ap.service_name,
@@ -125,13 +131,16 @@ export async function executarRotinasWhatsApp(): Promise<{
         }
       }
 
-      if (!ap.reminder_2h_sent_at && estaNaJanelaLembrete({
-        scheduledDate: ap.scheduled_date,
-        scheduledTime: ap.scheduled_time,
-        nowMs,
-        targetHours: 2,
-        toleranceMinutes: 35,
-      })) {
+      if (
+        !ap.reminder_2h_sent_at &&
+        estaNaJanelaLembrete({
+          scheduledDate: ap.scheduled_date,
+          scheduledTime: ap.scheduled_time,
+          nowMs,
+          targetHours: 2,
+          toleranceMinutes: 35,
+        })
+      ) {
         const text = formatarMensagemLembrete({
           clientName: ap.client_name,
           serviceName: ap.service_name,
@@ -170,8 +179,23 @@ export async function executarRotinasWhatsApp(): Promise<{
          AND wi.auto_followup_enabled = true
          AND c.bot_paused = false
          AND c.followup_sent_at IS NULL
+         AND c.contact_jid NOT LIKE '%@g.us'
          AND c.lead_stage IN ('novo', 'orcamento')
          AND c.last_message_at BETWEEN (now() - INTERVAL '48 hours') AND (now() - INTERVAL '24 hours')
+         AND NOT EXISTS (
+           SELECT 1
+           FROM public.contacts ct
+           WHERE ct.organization_id = c.organization_id
+             AND (
+               ct.phone = regexp_replace(c.contact_phone, '\\D', '', 'g')
+               OR ct.phone_last8 = right(regexp_replace(c.contact_phone, '\\D', '', 'g'), 8)
+             )
+             AND (
+               ct.category IN ('familiar', 'amigo', 'colega')
+               OR ct.bot_mode IN ('pessoal', 'avisar_dono', 'silencioso')
+               OR NULLIF(TRIM(COALESCE(ct.relationship_label, '')), '') IS NOT NULL
+             )
+         )
          AND EXISTS (
            SELECT 1
            FROM public.whatsapp_messages m

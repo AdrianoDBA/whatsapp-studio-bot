@@ -223,6 +223,40 @@ function criarAcessos(supabase: SupabaseClient<Database>, organizationId: string
         supabase.from("knowledge_bases").update(patch).eq("organization_id", organizationId),
       delete: () => supabase.from("knowledge_bases").delete().eq("organization_id", organizationId),
     },
+    local_command_approvals: {
+      select: () =>
+        supabase.from("local_command_approvals").select("*").eq("organization_id", organizationId),
+      insert: (values: Omit<TablesInsert<"local_command_approvals">, "organization_id">) =>
+        supabase
+          .from("local_command_approvals")
+          .insert({ ...values, organization_id: organizationId }),
+      update: (patch: Omit<TablesUpdate<"local_command_approvals">, "organization_id">) =>
+        supabase
+          .from("local_command_approvals")
+          .update(patch)
+          .eq("organization_id", organizationId),
+      delete: () =>
+        supabase.from("local_command_approvals").delete().eq("organization_id", organizationId),
+    },
+    local_task_recipes: {
+      select: () =>
+        supabase.from("local_task_recipes").select("*").eq("organization_id", organizationId),
+      insert: (values: Omit<TablesInsert<"local_task_recipes">, "organization_id">) =>
+        supabase.from("local_task_recipes").insert({ ...values, organization_id: organizationId }),
+      update: (patch: Omit<TablesUpdate<"local_task_recipes">, "organization_id" | "created_by">) =>
+        supabase.from("local_task_recipes").update(patch).eq("organization_id", organizationId),
+      delete: () =>
+        supabase.from("local_task_recipes").delete().eq("organization_id", organizationId),
+    },
+    local_task_runs: {
+      select: () =>
+        supabase.from("local_task_runs").select("*").eq("organization_id", organizationId),
+      insert: (values: Omit<TablesInsert<"local_task_runs">, "organization_id">) =>
+        supabase.from("local_task_runs").insert({ ...values, organization_id: organizationId }),
+      update: (patch: Omit<TablesUpdate<"local_task_runs">, "organization_id">) =>
+        supabase.from("local_task_runs").update(patch).eq("organization_id", organizationId),
+      delete: () => supabase.from("local_task_runs").delete().eq("organization_id", organizationId),
+    },
     memberships: {
       select: () => supabase.from("memberships").select("*").eq("organization_id", organizationId),
       insert: (values: Omit<TablesInsert<"memberships">, "organization_id">) =>
@@ -351,6 +385,34 @@ function criarAcessos(supabase: SupabaseClient<Database>, organizationId: string
       ) => supabase.from("webhook_endpoints").update(patch).eq("organization_id", organizationId),
       delete: () =>
         supabase.from("webhook_endpoints").delete().eq("organization_id", organizationId),
+    },
+    whatsapp_channel_deliveries: {
+      select: () =>
+        supabase
+          .from("whatsapp_channel_deliveries")
+          .select("*")
+          .eq("organization_id", organizationId),
+      insert: (values: Omit<TablesInsert<"whatsapp_channel_deliveries">, "organization_id">) =>
+        supabase
+          .from("whatsapp_channel_deliveries")
+          .insert({ ...values, organization_id: organizationId }),
+      update: (patch: Omit<TablesUpdate<"whatsapp_channel_deliveries">, "organization_id">) =>
+        supabase
+          .from("whatsapp_channel_deliveries")
+          .update(patch)
+          .eq("organization_id", organizationId),
+      delete: () =>
+        supabase.from("whatsapp_channel_deliveries").delete().eq("organization_id", organizationId),
+    },
+    whatsapp_channels: {
+      select: () =>
+        supabase.from("whatsapp_channels").select("*").eq("organization_id", organizationId),
+      insert: (values: Omit<TablesInsert<"whatsapp_channels">, "organization_id">) =>
+        supabase.from("whatsapp_channels").insert({ ...values, organization_id: organizationId }),
+      update: (patch: Omit<TablesUpdate<"whatsapp_channels">, "organization_id" | "created_by">) =>
+        supabase.from("whatsapp_channels").update(patch).eq("organization_id", organizationId),
+      delete: () =>
+        supabase.from("whatsapp_channels").delete().eq("organization_id", organizationId),
     },
     whatsapp_conversations: {
       select: () =>

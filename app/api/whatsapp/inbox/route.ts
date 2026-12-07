@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireOrgMember } from "@/lib/auth/guards";
+import { getLicenseStatus } from "@/lib/license/verify";
 import { createClient } from "@/lib/supabase/server";
 
 export const runtime = "nodejs";
@@ -7,6 +8,14 @@ export const dynamic = "force-dynamic";
 
 export async function GET(req: Request) {
   try {
+    const license = getLicenseStatus();
+    if (!license.valid) {
+      return NextResponse.json(
+        { ok: false, error: "Sistema aguardando chave de ativação (/ativar)." },
+        { status: 403 },
+      );
+    }
+
     const { searchParams } = new URL(req.url);
     const orgSlug = searchParams.get("orgSlug") ?? "";
     if (!orgSlug) {
@@ -28,21 +37,18 @@ export async function GET(req: Request) {
           .from("whatsapp_messages")
           .select("*")
           .eq("organization_id", org.id)
-          .order("created_at", { ascending: true })
+          .order("created_at", { ascending: false })
           .limit(500),
       ]);
 
     if (convErr || msgErr) {
-      return NextResponse.json(
-        { ok: false, error: "Falha ao atualizar inbox" },
-        { status: 500 },
-      );
+      return NextResponse.json({ ok: false, error: "Falha ao atualizar inbox" }, { status: 500 });
     }
 
     return NextResponse.json({
       ok: true,
       conversations: conversations ?? [],
-      messages: messages ?? [],
+      messages: [...(messages ?? [])].reverse(),
     });
   } catch {
     return NextResponse.json({ ok: false, error: "Não autenticado" }, { status: 401 });

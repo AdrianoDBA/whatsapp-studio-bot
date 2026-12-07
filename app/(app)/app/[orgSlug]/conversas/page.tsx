@@ -31,7 +31,7 @@ export default async function ConversasPage({ params }: Props) {
   ]);
 
   const firstId = conversations?.[0]?.id ?? null;
-  const { data: initialMessages } = firstId
+  const { data: rawMessages } = firstId
     ? await supabase
         .from("whatsapp_messages")
         .select("*")
@@ -40,15 +40,17 @@ export default async function ConversasPage({ params }: Props) {
           "conversation_id",
           (conversations ?? []).slice(0, 30).map((c) => c.id),
         )
-        .order("created_at", { ascending: true })
+        .order("created_at", { ascending: false })
         .limit(500)
     : { data: [] };
+
+  const initialMessages = [...(rawMessages ?? [])].reverse();
 
   return (
     <ConversasClient
       orgSlug={orgSlug}
       initialConversations={conversations ?? []}
-      initialMessages={initialMessages ?? []}
+      initialMessages={initialMessages}
       agents={agents ?? []}
       initialContacts={contacts ?? []}
     />

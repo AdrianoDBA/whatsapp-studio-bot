@@ -5,11 +5,14 @@ import type { z } from "zod";
 import type { ActionResult } from "@/lib/action-result";
 import { requireOrgMember, requireOrgRole } from "@/lib/auth/guards";
 import { logError } from "@/lib/logger";
-import { validatePublicHttpsUrl } from "@/lib/personal/ics-parser";
+import { validateIcsCalendarUrl } from "@/lib/personal/ics-parser";
 import { geocodeCity, getCurrentWeatherSummary, type WeatherSummary } from "@/lib/personal/weather";
 import { createClient } from "@/lib/supabase/server";
+import { gatewayAuthHeaders, getGatewayUrl } from "@/lib/whatsapp/gateway-client";
 import {
+  extractBrazilianDdd,
   normalizeBrazilianPhone,
+  normalizeContactNameForMatch,
   parseGoogleCsvContacts,
   parseVCardContacts,
 } from "./import-parser";
@@ -17,11 +20,12 @@ import {
   classificarContatoRapidoSchema,
   excluirContatoSchema,
   importarContatosArquivoSchema,
+  inferCategoryFromRelationshipLabel,
   salvarConfiguracaoPessoalSchema,
   salvarContatoSchema,
 } from "./schema";
 
-const GATEWAY_URL = process.env.WHATSAPP_GATEWAY_URL || "http://127.0.0.1:5006";
+const GATEWAY_URL = getGatewayUrl();
 
 export async function salvarContatoAction(
   input: z.input<typeof salvarContatoSchema>,
@@ -39,17 +43,76 @@ export async function salvarContatoAction(
       return { ok: false, error: "Número de telefone inválido. Inclua DDD + número." };
     }
 
+    const inferredCat = inferCategoryFromRelationshipLabel(parsed.data.relationshipLabel);
+    const effectiveCategory =
+      parsed.data.category === "outro" && inferredCat ? inferredCat : parsed.data.category;
+
     const rowData = {
       organization_id: org.id,
       phone: phoneDigits,
       name: parsed.data.name,
       nickname: parsed.data.nickname?.trim() || null,
-      category: parsed.data.category,
+      category: effectiveCategory,
       relationship_label: parsed.data.relationshipLabel?.trim() || null,
       bot_mode: parsed.data.botMode,
       birthday: parsed.data.birthday ? parsed.data.birthday : null,
       personal_notes: parsed.data.personalNotes?.trim() || null,
       updated_at: new Date().toISOString(),
+    };
+
+    const propagateToUnclassifiedDuplicates = async (savedId: string) => {
+      const isPersonal =
+        effectiveCategory === "familiar" ||
+        effectiveCategory === "amigo" ||
+        effectiveCategory === "colega" ||
+        parsed.data.botMode === "pessoal" ||
+        parsed.data.botMode === "avisar_dono" ||
+        Boolean(rowData.relationship_label);
+      if (!isPersonal) return;
+
+      const { data: siblings } = await supabase
+        .from("contacts")
+        .select("id, phone, name, category, bot_mode, relationship_label")
+        .eq("organization_id", org.id)
+        .eq("category", "outro")
+        .eq("bot_mode", "comercial")
+        .is("relationship_label", null)
+        .neq("id", savedId);
+
+      const savedDdd = extractBrazilianDdd(phoneDigits);
+      const savedLast8 = phoneDigits.slice(-8);
+      const savedNameNorm = normalizeContactNameForMatch(parsed.data.name);
+
+      const duplicateIds = (siblings ?? [])
+        .filter((s) => {
+          const sLast8 = s.phone.replace(/\D/g, "").slice(-8);
+          const sDdd = extractBrazilianDdd(normalizeBrazilianPhone(s.phone));
+          const sameLast8SameDdd =
+            savedLast8.length === 8 &&
+            sLast8 === savedLast8 &&
+            (!savedDdd || !sDdd || savedDdd === sDdd);
+          const sameExactName =
+            savedNameNorm.split(" ").filter(Boolean).length >= 2 &&
+            normalizeContactNameForMatch(s.name) === savedNameNorm;
+          return sameLast8SameDdd || sameExactName;
+        })
+        .map((s) => s.id);
+
+      if (duplicateIds.length > 0) {
+        await supabase
+          .from("contacts")
+          .update({
+            category: effectiveCategory,
+            relationship_label: rowData.relationship_label,
+            nickname: rowData.nickname,
+            bot_mode: parsed.data.botMode,
+            birthday: rowData.birthday,
+            personal_notes: rowData.personal_notes,
+            updated_at: rowData.updated_at,
+          })
+          .in("id", duplicateIds)
+          .eq("organization_id", org.id);
+      }
     };
 
     if (parsed.data.contactId) {
@@ -64,6 +127,7 @@ export async function salvarContatoAction(
         logError("contacts.update", error);
         return { ok: false, error: "Não foi possível atualizar o contato." };
       }
+      await propagateToUnclassifiedDuplicates(data.id);
       revalidatePath(`/app/${parsed.data.orgSlug}/contatos`);
       revalidatePath(`/app/${parsed.data.orgSlug}/conversas`);
       return { ok: true, data: { id: data.id } };
@@ -71,10 +135,7 @@ export async function salvarContatoAction(
 
     const { data, error } = await supabase
       .from("contacts")
-      .upsert(
-        { ...rowData, source: "manual" },
-        { onConflict: "organization_id,phone" },
-      )
+      .upsert({ ...rowData, source: "manual" }, { onConflict: "organization_id,phone" })
       .select("id")
       .single();
 
@@ -83,6 +144,7 @@ export async function salvarContatoAction(
       return { ok: false, error: "Não foi possível salvar o contato." };
     }
 
+    await propagateToUnclassifiedDuplicates(data.id);
     revalidatePath(`/app/${parsed.data.orgSlug}/contatos`);
     revalidatePath(`/app/${parsed.data.orgSlug}/conversas`);
     return { ok: true, data: { id: data.id } };
@@ -136,24 +198,65 @@ export async function classificarContatoRapidoAction(
     const { org } = await requireOrgMember({ orgSlug: parsed.data.orgSlug });
     const supabase = await createClient();
     const phoneDigits = normalizeBrazilianPhone(parsed.data.phone);
+    const last8 = phoneDigits.slice(-8);
+    const incomingDdd = extractBrazilianDdd(phoneDigits);
+    const relLabel = parsed.data.relationshipLabel?.trim() || null;
+    const inferredCat = inferCategoryFromRelationshipLabel(relLabel);
+    const effectiveCategory =
+      parsed.data.category === "outro" && inferredCat ? inferredCat : parsed.data.category;
 
-    const { error } = await supabase.from("contacts").upsert(
-      {
-        organization_id: org.id,
-        phone: phoneDigits,
-        name: parsed.data.name,
-        category: parsed.data.category,
-        bot_mode: parsed.data.botMode,
-        relationship_label: parsed.data.relationshipLabel?.trim() || null,
-        source: "manual",
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: "organization_id,phone" },
-    );
+    const { data: matchingRows } =
+      last8.length === 8
+        ? await supabase
+            .from("contacts")
+            .select("id, phone")
+            .eq("organization_id", org.id)
+            .eq("phone_last8", last8)
+        : { data: [] };
 
-    if (error) {
-      logError("contacts.classificarRapido", error);
-      return { ok: false, error: "Erro ao atualizar classificação do contato." };
+    const compatibleIds = (matchingRows ?? [])
+      .filter((r) => {
+        if (r.phone === phoneDigits) return true;
+        const rDdd = extractBrazilianDdd(normalizeBrazilianPhone(r.phone));
+        return !incomingDdd || !rDdd || incomingDdd === rDdd;
+      })
+      .map((r) => r.id);
+
+    if (compatibleIds.length > 0) {
+      const { error } = await supabase
+        .from("contacts")
+        .update({
+          category: effectiveCategory,
+          bot_mode: parsed.data.botMode,
+          relationship_label: relLabel,
+          updated_at: new Date().toISOString(),
+        })
+        .in("id", compatibleIds)
+        .eq("organization_id", org.id);
+
+      if (error) {
+        logError("contacts.classificarRapidoUpdate", error);
+        return { ok: false, error: "Erro ao atualizar classificação do contato." };
+      }
+    } else {
+      const { error } = await supabase.from("contacts").upsert(
+        {
+          organization_id: org.id,
+          phone: phoneDigits,
+          name: parsed.data.name,
+          category: effectiveCategory,
+          bot_mode: parsed.data.botMode,
+          relationship_label: relLabel,
+          source: "manual",
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "organization_id,phone" },
+      );
+
+      if (error) {
+        logError("contacts.classificarRapido", error);
+        return { ok: false, error: "Erro ao atualizar classificação do contato." };
+      }
     }
 
     revalidatePath(`/app/${parsed.data.orgSlug}/conversas`);
@@ -185,6 +288,7 @@ export async function sincronizarContatosWhatsAppAction({
     for (const sk of sessionKeys) {
       try {
         const res = await fetch(`${GATEWAY_URL}/session/${encodeURIComponent(sk)}/contacts`, {
+          headers: gatewayAuthHeaders(),
           cache: "no-store",
           signal: AbortSignal.timeout(4000),
         });
@@ -231,10 +335,22 @@ export async function sincronizarContatosWhatsAppAction({
       .from("contacts")
       .select("phone")
       .eq("organization_id", org.id);
-    const existingPhones = new Set((existingRows ?? []).map((r) => r.phone));
+    const existingPhones = new Set<string>();
+    const existingLast8Ddd = new Set<string>();
+    for (const r of existingRows ?? []) {
+      const norm = normalizeBrazilianPhone(r.phone);
+      existingPhones.add(r.phone);
+      existingPhones.add(norm);
+      if (norm.length >= 8) {
+        existingLast8Ddd.add(`${extractBrazilianDdd(norm) ?? ""}:${norm.slice(-8)}`);
+      }
+    }
 
     const toInsert = Array.from(discovered.entries())
-      .filter(([phone]) => !existingPhones.has(phone))
+      .filter(([phone]) => {
+        const dddKey = `${extractBrazilianDdd(phone) ?? ""}:${phone.slice(-8)}`;
+        return !existingPhones.has(phone) && !existingLast8Ddd.has(dddKey);
+      })
       .map(([phone, name]) => ({
         organization_id: org.id,
         phone,
@@ -296,11 +412,23 @@ export async function importarContatosArquivoAction(
       .from("contacts")
       .select("phone")
       .eq("organization_id", org.id);
-    const existingPhones = new Set((existingRows ?? []).map((r) => r.phone));
+    const existingPhones = new Set<string>();
+    const existingLast8Ddd = new Set<string>();
+    for (const r of existingRows ?? []) {
+      const norm = normalizeBrazilianPhone(r.phone);
+      existingPhones.add(r.phone);
+      existingPhones.add(norm);
+      if (norm.length >= 8) {
+        existingLast8Ddd.add(`${extractBrazilianDdd(norm) ?? ""}:${norm.slice(-8)}`);
+      }
+    }
 
     const source = lowerName.endsWith(".vcf") ? "vcf_import" : "csv_import";
     const toInsert = parsedContacts
-      .filter((c) => !existingPhones.has(c.phone))
+      .filter((c) => {
+        const dddKey = `${extractBrazilianDdd(c.phone) ?? ""}:${c.phone.slice(-8)}`;
+        return !existingPhones.has(c.phone) && !existingLast8Ddd.has(dddKey);
+      })
       .map((c) => {
         const category = parsed.data.defaultCategory ?? c.suggestedCategory;
         const botMode =
@@ -359,11 +487,14 @@ export async function salvarConfiguracaoPessoalAction(
     const supabase = await createClient();
 
     const icsRaw = parsed.data.icsCalendarUrl?.trim() || "";
-    if (icsRaw && !validatePublicHttpsUrl(icsRaw)) {
-      return {
-        ok: false,
-        error: "O link do calendário (.ics) precisa começar com https:// e apontar para um endereço público válido.",
-      };
+    if (icsRaw) {
+      const icsCheck = validateIcsCalendarUrl(icsRaw);
+      if (!icsCheck.ok) {
+        return {
+          ok: false,
+          error: icsCheck.error,
+        };
+      }
     }
 
     let resolvedCity = parsed.data.cityName?.trim() || null;

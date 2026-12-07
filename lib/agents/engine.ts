@@ -99,6 +99,14 @@ export type RunAgentParams = {
    * de conferir antes de errar.
    */
   modo?: ModoDeExecucao;
+  /**
+   * Somente `true` quando quem acionou é o dono (painel autenticado, agendamento
+   * de dono/admin, ou mensagem vinda do próprio dono no WhatsApp). Contatos externos
+   * recebem explicitamente `false` para impedir execução remota por prompt injection.
+   */
+  allowLocalComputerTasks?: boolean;
+  localCommandLevel?: 1 | 2 | 3;
+  localChannelId?: string | null;
 };
 
 export type AgentRunSummary = {
@@ -621,6 +629,18 @@ export async function prepareAgentRun(
       organizationId: organization.id,
       supabase,
       registrar: (passo) => recorder.recordAcaoStep(passo),
+      agentId: agent.id,
+      allowLocalComputerTasks:
+        params.allowLocalComputerTasks ??
+        ((triggerKind === "manual" || triggerKind === "chat") && user.role === "owner"),
+      localCommandLevel: params.localCommandLevel,
+      localChannelId: params.localChannelId,
+      localTriggerSource:
+        triggerKind === "schedule"
+          ? "cron"
+          : triggerKind === "webhook"
+            ? "owner_whatsapp"
+            : "panel",
     }),
   };
 

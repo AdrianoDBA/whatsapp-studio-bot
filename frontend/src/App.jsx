@@ -1271,7 +1271,7 @@ function OneClickInstallView({ token, onGoToDashboard, onGoToHelp }) {
 
       {/* FLOATING WHATSAPP HELP BUTTON */}
       <a
-        href="https://wa.me/5534988412981?text=Oi!%20Preciso%20de%20ajuda%20para%20conectar%20o%20Bot%20do%20Studio"
+        href="https://wa.me/5511999999999?text=Oi!%20Preciso%20de%20ajuda%20para%20conectar%20o%20Bot"
         target="_blank"
         rel="noreferrer"
         style={{
@@ -1747,7 +1747,7 @@ function OnboardingView({ token, onSaveSuccess }) {
             <input
               type="text"
               required
-              placeholder="Ex: 5534999998888"
+              placeholder="Ex: 5511999998888"
               value={photographerPhone}
               onChange={e => setPhotographerPhone(e.target.value)}
               style={{ width: '100%' }}
@@ -2095,7 +2095,7 @@ function DashboardView({ token, onGoToOnboarding, onGoToComecar }) {
   const [loading, setLoading] = useState(true);
 
   // Interactive Bot Chat Simulator State
-  const SIM_PHONE = '5534999991234';
+  const SIM_PHONE = '5511999991234';
   const SIM_NAME = 'Cliente Teste';
   const [chatMessages, setChatMessages] = useState([]);
   const [chatInput, setChatInput] = useState('');

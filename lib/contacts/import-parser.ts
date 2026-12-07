@@ -8,20 +8,51 @@ export type ParsedImportContact = {
 
 /**
  * Normalizes phone numbers into digits-only strings suitable for WhatsApp matching.
- * Prefixes `55` automatically when a local Brazilian DDD + 8/9-digit number is given.
+ * Strips Brazilian long-distance carrier prefixes (`0XX`, e.g. `041`, `012`) and
+ * prefixes `55` automatically when a local Brazilian DDD + 8/9-digit number is given.
  */
 export function normalizeBrazilianPhone(raw: string): string {
   let digits = raw.replace(/\D/g, "");
   if (digits.startsWith("00")) {
     digits = digits.slice(2);
   }
-  if (digits.startsWith("0") && (digits.length === 11 || digits.length === 12)) {
+  // Brazilian carrier selection code (CSP): 0 + 2-digit carrier + DDD (2) + 8/9 digits => 13 or 14 digits
+  if (digits.startsWith("0") && (digits.length === 13 || digits.length === 14)) {
+    digits = digits.slice(3);
+  } else if (digits.startsWith("0") && (digits.length === 11 || digits.length === 12)) {
     digits = digits.slice(1);
   }
   if (digits.length === 10 || digits.length === 11) {
     digits = `55${digits}`;
   }
   return digits;
+}
+
+/**
+ * Strips emojis, accents, and punctuation to compare contact names with WhatsApp profile names.
+ */
+export function normalizeContactNameForMatch(raw: string): string {
+  return raw
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Extracts the 2-digit Brazilian DDD from a normalized phone string, or `null` if not a BR number.
+ */
+export function extractBrazilianDdd(normalizedDigits: string): string | null {
+  const digits = normalizedDigits.replace(/\D/g, "");
+  if (digits.startsWith("55") && (digits.length === 12 || digits.length === 13)) {
+    return digits.slice(2, 4);
+  }
+  if (!digits.startsWith("55") && (digits.length === 10 || digits.length === 11)) {
+    return digits.slice(0, 2);
+  }
+  return null;
 }
 
 function normalizeBirthday(raw: string | undefined): string | null {
@@ -79,7 +110,10 @@ export function parseVCardContacts(vcfText: string): ParsedImportContact[] {
 
   for (const block of blocks) {
     if (!/BEGIN:VCARD/i.test(block)) continue;
-    const lines = block.split("\n").map((l) => l.trim()).filter(Boolean);
+    const lines = block
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean);
 
     let fullName = "";
     let structuredName = "";
@@ -104,7 +138,10 @@ export function parseVCardContacts(vcfText: string): ParsedImportContact[] {
       if (baseProp === "FN" && !fullName) {
         fullName = decodedVal.trim();
       } else if (baseProp === "N" && !structuredName) {
-        const parts = decodedVal.split(";").map((p) => p.trim()).filter(Boolean);
+        const parts = decodedVal
+          .split(";")
+          .map((p) => p.trim())
+          .filter(Boolean);
         structuredName = parts.slice(0, 2).reverse().join(" ").trim() || parts.join(" ");
       } else if (baseProp === "TEL") {
         const phone = normalizeBrazilianPhone(decodedVal);

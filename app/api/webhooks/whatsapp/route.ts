@@ -4,11 +4,21 @@ import type { AgentRunMessage } from "@/lib/agents/schemas";
 import { DEFAULT_MODEL_ID } from "@/lib/ai/catalog";
 import { createImpersonatedClient } from "@/lib/automation/impersonate";
 import { systemPool } from "@/lib/automation/pg";
+import { processarAtalhoGrupoWhatsApp } from "@/lib/computer/group-commands";
+import {
+  type CommandLevel,
+  gerenciarArquivoSandbox,
+  isRemoteWhatsAppCommandsEnabled,
+} from "@/lib/computer/mac-commands";
 import { getLicenseStatus } from "@/lib/license/verify";
 import { logError } from "@/lib/logger";
-import { loadPersonalReplyContext, resolveContactByPhone } from "@/lib/personal/personal-context";
+import {
+  isPersonalContact,
+  loadPersonalReplyContext,
+  resolveContactByPhone,
+} from "@/lib/personal/personal-context";
 import { agendarRespostaComDebounce, getWhatsAppDebounceMs } from "@/lib/whatsapp/debounce";
-import { verifyHmacSignature } from "@/lib/whatsapp/hmac";
+import { timingSafeStringEqual, verifyHmacSignature } from "@/lib/whatsapp/hmac";
 import {
   baixarMidiaMetaCloud,
   entenderMidiaWhatsApp,
@@ -37,12 +47,21 @@ function normalizeContactPhone(from: string): string {
   return base.replace(/\D/g, "") || base;
 }
 
+function phonesMatchForOwner(a: string, b: string): boolean {
+  const da = a.replace(/\D/g, "");
+  const db = b.replace(/\D/g, "");
+  if (da.length < 10 || db.length < 10) return false;
+  return da === db || da.slice(-10) === db.slice(-10);
+}
+
 type InstanceRouteRow = {
   id: string;
   session_key: string;
   agent_id: string | null;
   bot_enabled: boolean;
   cloud_access_token: string | null;
+  phone_number?: string | null;
+  owner_notify_phone?: string | null;
 };
 
 type AgentConfigShape = {
@@ -52,8 +71,49 @@ type AgentConfigShape = {
   companyName?: string;
 };
 
+type WebhookAgentRow = Parameters<typeof runAgent>[0]["agent"];
+
+type WebhookIncomingBody = {
+  from?: unknown;
+  resolvedPhone?: unknown;
+  text?: string | { body?: string };
+  message?: { body?: string };
+  media?: { kind?: string; mimeType?: unknown; base64?: unknown };
+  sessionId?: unknown;
+  profile?: unknown;
+  is_self_chat?: unknown;
+  is_group?: unknown;
+  from_me?: unknown;
+  phone_number_id?: unknown;
+  phoneNumberId?: unknown;
+  sender_participant?: unknown;
+  group_participants_count?: unknown;
+  group_subject?: unknown;
+  name?: unknown;
+  id?: unknown;
+  entry?: Array<{
+    changes?: Array<{
+      value?: {
+        metadata?: { phone_number_id?: unknown };
+        messages?: Array<{
+          from?: unknown;
+          id?: unknown;
+          type?: string;
+          audio?: { id?: unknown };
+          image?: { id?: unknown; caption?: unknown };
+          text?: { body?: unknown };
+        }>;
+        contacts?: Array<{ profile?: { name?: unknown } }>;
+      };
+    }>;
+  }>;
+};
+
+const MAX_WEBHOOK_BYTES = 5 * 1024 * 1024;
+const MAX_MEDIA_BASE64_LEN = 7_500_000;
+
 type TeamMemberWithRaw = InstanceTeamMember & {
-  rawAgent: Record<string, any>;
+  rawAgent: WebhookAgentRow;
 };
 
 /** Resolve active team members scoped to a WhatsApp instance, with legacy fallback. */
@@ -66,10 +126,10 @@ async function loadInstanceTeam(
   },
 ): Promise<{
   members: TeamMemberWithRaw[];
-  entryAgent: Record<string, any> | null;
+  entryAgent: WebhookAgentRow | null;
 }> {
   const members: TeamMemberWithRaw[] = [];
-  let entryAgent: Record<string, any> | null = null;
+  let entryAgent: WebhookAgentRow | null = null;
 
   if (opts.instanceId) {
     const teamRes = await pool.query(
@@ -84,6 +144,7 @@ async function loadInstanceTeam(
     );
 
     for (const row of teamRes.rows) {
+      const typedRow = row as unknown as WebhookAgentRow;
       const member: TeamMemberWithRaw = {
         id: String(row.binding_id),
         instanceId: String(row.instance_id),
@@ -106,12 +167,12 @@ async function loadInstanceTeam(
         status: String(row.status),
         signatureEnabled: Boolean(row.signature_enabled),
         signatureLabel: row.signature_label ? String(row.signature_label) : null,
-        rawAgent: row,
+        rawAgent: typedRow,
       };
       if (member.isEnabled && member.status === "active") {
         members.push(member);
         if (member.role === "entry" && !entryAgent) {
-          entryAgent = row;
+          entryAgent = typedRow;
         }
       }
     }
@@ -141,7 +202,7 @@ async function resolveActiveWebhookAgent(
   );
 
   for (const candidateId of candidateAgentIds) {
-    const candRes = await pool.query(
+    const candRes = await pool.query<WebhookAgentRow>(
       `SELECT * FROM public.agents WHERE id = $1 AND organization_id = $2 AND status = 'active' LIMIT 1`,
       [candidateId, opts.organizationId],
     );
@@ -150,7 +211,7 @@ async function resolveActiveWebhookAgent(
     }
   }
 
-  const fallbackRes = await pool.query(
+  const fallbackRes = await pool.query<WebhookAgentRow>(
     `SELECT *
      FROM public.agents
      WHERE organization_id = $1 AND status = 'active'
@@ -167,7 +228,7 @@ export async function GET(req: Request) {
   const token = searchParams.get("hub.verify_token");
   const challenge = searchParams.get("hub.challenge");
 
-  if (mode === "subscribe" && token === VERIFY_TOKEN) {
+  if (mode === "subscribe" && timingSafeStringEqual(token, VERIFY_TOKEN)) {
     return new Response(challenge || "", { status: 200 });
   }
 
@@ -177,13 +238,17 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   try {
     const rawBody = await req.text();
+    if (Buffer.byteLength(rawBody, "utf8") > MAX_WEBHOOK_BYTES) {
+      return NextResponse.json({ ok: false, error: "Payload muito grande" }, { status: 413 });
+    }
+
     const signature = req.headers.get("x-hub-signature-256");
 
     if (!verifyHmacSignature(rawBody, signature)) {
       return NextResponse.json({ ok: false, error: "Assinatura HMAC inválida" }, { status: 401 });
     }
 
-    const body = JSON.parse(rawBody) as Record<string, any>;
+    const body = JSON.parse(rawBody) as WebhookIncomingBody;
 
     let from = "";
     let resolvedPhoneRaw = "";
@@ -192,6 +257,13 @@ export async function POST(req: Request) {
     let senderName = "Cliente";
     let providerMsgId: string | null = null;
     let isCloudApi = false;
+    let isSelfChat = false;
+    let isGroup = false;
+    let isFromMe = false;
+    let gatewayPhoneDigits = "";
+    let senderParticipant = "";
+    let groupParticipantsCount: number | null = null;
+    let groupSubject = "";
     let inlineMedia: WhatsAppIncomingMedia | null = null;
     let cloudMediaRef: { id: string; kind: "audio" | "image"; caption?: string } | null = null;
 
@@ -202,16 +274,41 @@ export async function POST(req: Request) {
       incomingText =
         typeof body.text === "string" ? body.text : body.text?.body || body.message?.body || "";
       sessionId = String(body.sessionId || body.profile || "default");
-      senderName = String(body.name || (body.is_self_chat ? "Você" : "Cliente"));
+      isSelfChat = Boolean(body.is_self_chat);
+      isGroup = Boolean(body.is_group) || from.includes("@g.us");
+      isFromMe = Boolean(body.from_me);
+      gatewayPhoneDigits = String(body.phone_number_id || body.phoneNumberId || "").replace(
+        /\D/g,
+        "",
+      );
+      senderParticipant = body.sender_participant ? String(body.sender_participant) : "";
+      groupParticipantsCount =
+        typeof body.group_participants_count === "number" ? body.group_participants_count : null;
+      groupSubject = body.group_subject ? String(body.group_subject) : "";
+      senderName = String(body.name || (isSelfChat ? "Você" : "Cliente"));
       providerMsgId = body.id ? String(body.id) : null;
 
-      if (body.media?.base64 && (body.media.kind === "audio" || body.media.kind === "image")) {
+      if (
+        typeof body.media?.base64 === "string" &&
+        body.media.base64.length > 0 &&
+        body.media.base64.length <= MAX_MEDIA_BASE64_LEN &&
+        (body.media.kind === "audio" || body.media.kind === "image")
+      ) {
+        const expectedPrefix = body.media.kind === "audio" ? "audio/" : "image/";
+        const rawMime = String(
+          body.media.mimeType || (body.media.kind === "audio" ? "audio/ogg" : "image/jpeg"),
+        )
+          .trim()
+          .toLowerCase();
+        const safeMime = rawMime.startsWith(expectedPrefix)
+          ? rawMime
+          : body.media.kind === "audio"
+            ? "audio/ogg"
+            : "image/jpeg";
         inlineMedia = {
           kind: body.media.kind,
-          mimeType: String(
-            body.media.mimeType || (body.media.kind === "audio" ? "audio/ogg" : "image/jpeg"),
-          ),
-          base64: String(body.media.base64),
+          mimeType: safeMime,
+          base64: body.media.base64,
         };
       }
     } else {
@@ -249,7 +346,7 @@ export async function POST(req: Request) {
     const rawText = incomingText.trim();
     const jidPhone = normalizeContactPhone(from);
     const normalizedResolved = resolvedPhoneRaw ? normalizeContactPhone(resolvedPhoneRaw) : "";
-    const contactPhone = normalizedResolved.length >= 8 ? normalizedResolved : jidPhone;
+    const contactPhone = !isGroup && normalizedResolved.length >= 8 ? normalizedResolved : jidPhone;
 
     // Processa em segundo plano com transcrição multimodal, seleção de instância/agente
     // e agrupamento de mensagens picadas (debounce).
@@ -265,7 +362,9 @@ export async function POST(req: Request) {
             `SELECT o.id, o.slug, o.name,
                     wi.id AS wi_id, wi.session_key AS wi_session_key,
                     wi.agent_id AS wi_agent_id, wi.bot_enabled AS wi_bot_enabled,
-                    wi.cloud_access_token AS wi_cloud_access_token
+                    wi.cloud_access_token AS wi_cloud_access_token,
+                    wi.phone_number AS wi_phone_number,
+                    wi.owner_notify_phone AS wi_owner_notify_phone
              FROM public.whatsapp_instances wi
              JOIN public.organizations o ON o.id = wi.organization_id
              WHERE wi.cloud_phone_number_id = $1
@@ -281,6 +380,8 @@ export async function POST(req: Request) {
               agent_id: row.wi_agent_id,
               bot_enabled: row.wi_bot_enabled,
               cloud_access_token: row.wi_cloud_access_token,
+              phone_number: row.wi_phone_number,
+              owner_notify_phone: row.wi_owner_notify_phone,
             };
           }
         }
@@ -290,7 +391,9 @@ export async function POST(req: Request) {
             `SELECT o.id, o.slug, o.name,
                     wi.id AS wi_id, wi.session_key AS wi_session_key,
                     wi.agent_id AS wi_agent_id, wi.bot_enabled AS wi_bot_enabled,
-                    wi.cloud_access_token AS wi_cloud_access_token
+                    wi.cloud_access_token AS wi_cloud_access_token,
+                    wi.phone_number AS wi_phone_number,
+                    wi.owner_notify_phone AS wi_owner_notify_phone
              FROM public.whatsapp_instances wi
              JOIN public.organizations o ON o.id = wi.organization_id
              WHERE wi.session_key = $1
@@ -306,6 +409,8 @@ export async function POST(req: Request) {
               agent_id: row.wi_agent_id,
               bot_enabled: row.wi_bot_enabled,
               cloud_access_token: row.wi_cloud_access_token,
+              phone_number: row.wi_phone_number,
+              owner_notify_phone: row.wi_owner_notify_phone,
             };
           }
         }
@@ -337,7 +442,7 @@ export async function POST(req: Request) {
 
         if (!matchedInstance) {
           const instRes = await pool.query(
-            `SELECT id, session_key, agent_id, bot_enabled, cloud_access_token
+            `SELECT id, session_key, agent_id, bot_enabled, cloud_access_token, phone_number, owner_notify_phone
              FROM public.whatsapp_instances
              WHERE organization_id = $1
              ORDER BY created_at ASC
@@ -346,6 +451,74 @@ export async function POST(req: Request) {
           );
           matchedInstance = instRes.rows[0] as InstanceRouteRow | undefined;
         }
+
+        const ownerPhones = [
+          matchedInstance?.owner_notify_phone,
+          matchedInstance?.phone_number,
+          gatewayPhoneDigits,
+        ]
+          .filter((v): v is string => Boolean(v))
+          .map((v) => v.replace(/\D/g, ""))
+          .filter((v) => v.length >= 10);
+
+        const participantPhone = senderParticipant ? normalizeContactPhone(senderParticipant) : "";
+        const senderCandidates = [
+          contactPhone,
+          jidPhone,
+          normalizedResolved,
+          participantPhone,
+        ].filter((v) => v.replace(/\D/g, "").length >= 10);
+
+        const isOwnerSender =
+          isSelfChat ||
+          (isGroup && isFromMe) ||
+          ownerPhones.some((op) => senderCandidates.some((sc) => phonesMatchForOwner(op, sc)));
+
+        // Opt-in Group Gate: random WhatsApp groups are NEVER saved or answered unless
+        // explicitly registered as an interactive channel AND sent by the workspace owner.
+        let authorizedGroupChannel: {
+          id: string;
+          code: string;
+          name: string;
+          default_agent_id: string | null;
+          command_level: number;
+          require_solo_group: boolean;
+        } | null = null;
+        if (isGroup) {
+          const chRes = await pool.query<{
+            id: string;
+            code: string;
+            name: string;
+            default_agent_id: string | null;
+            command_level: number;
+            require_solo_group: boolean;
+          }>(
+            `SELECT id, code, name, default_agent_id,
+                    COALESCE(command_level, 1) AS command_level,
+                    COALESCE(require_solo_group, true) AS require_solo_group
+             FROM public.whatsapp_channels
+             WHERE organization_id = $1
+               AND target_jid = $2
+               AND is_active = true
+               AND allow_inbound_commands = true
+             LIMIT 1`,
+            [org.id, from],
+          );
+          const chRow = chRes.rows[0];
+          if (!chRow || !isOwnerSender) {
+            console.log(
+              `[webhook/whatsapp] Grupo ignorado: jid=${from} canalEncontrado=${Boolean(chRow)} isOwnerSender=${isOwnerSender} fromMe=${isFromMe}`,
+            );
+            return;
+          }
+          authorizedGroupChannel = chRow;
+        }
+        const authorizedCommandLevel: CommandLevel =
+          authorizedGroupChannel?.command_level === 3
+            ? 3
+            : authorizedGroupChannel?.command_level === 2
+              ? 2
+              : 1;
 
         const activeSessionKey = matchedInstance?.session_key || org.id;
 
@@ -403,7 +576,7 @@ export async function POST(req: Request) {
         const cleanText = finalInboundContent.trim() || "[Mensagem recebida]";
 
         // Upgrade any legacy @lid conversation row seamlessly when real phone is now resolved
-        if (normalizedResolved.length >= 8 && normalizedResolved !== jidPhone) {
+        if (!isGroup && normalizedResolved.length >= 8 && normalizedResolved !== jidPhone) {
           const [legacyConvRes, existingRealRes] = await Promise.all([
             pool.query<{ id: string }>(
               `SELECT id FROM public.whatsapp_conversations
@@ -503,7 +676,9 @@ export async function POST(req: Request) {
           return;
         }
 
-        const matchedContact = await resolveContactByPhone(pool, org.id, contactPhone, jidPhone);
+        const matchedContact = isGroup
+          ? null
+          : await resolveContactByPhone(pool, org.id, contactPhone, jidPhone, senderName);
         if (matchedContact?.bot_mode === "silencioso") {
           console.log(
             `[webhook/whatsapp] Contato ${matchedContact.name} (${matchedContact.category}) em modo silencioso. Salvo na Inbox.`,
@@ -516,9 +691,100 @@ export async function POST(req: Request) {
           return;
         }
 
+        if (authorizedGroupChannel) {
+          const enviarRespostaDiretaGrupo = async (
+            textoResposta: string,
+            agentInfo?: { id: string | null; name: string | null },
+          ) => {
+            const envio = await enviarMensagemWhatsApp({
+              organizationId: org.id,
+              to: from,
+              text: textoResposta,
+              instanceId: matchedInstance?.id,
+              sessionKey: activeSessionKey,
+            });
+            if (!envio.ok) {
+              logError("whatsapp.groupDirectReplyFailed", new Error(envio.error));
+              return;
+            }
+            await pool.query(
+              `INSERT INTO public.whatsapp_messages (
+                 organization_id, conversation_id, direction, sender_type, content, provider_msg_id, agent_id, agent_name
+               )
+               VALUES ($1, $2, 'outbound', 'ai', $3, $4, $5, $6)`,
+              [
+                org.id,
+                conversation.id,
+                textoResposta,
+                envio.messageId ?? null,
+                agentInfo?.id ?? authorizedGroupChannel.default_agent_id,
+                agentInfo?.name || "Sala de Comando Mac",
+              ],
+            );
+            await pool.query(
+              `UPDATE public.whatsapp_conversations
+               SET last_message_at = now(),
+                   last_message_preview = $1,
+                   unread_count = 0,
+                   updated_at = now()
+               WHERE id = $2`,
+              [textoResposta.slice(0, 200), conversation.id],
+            );
+          };
+
+          if (
+            authorizedGroupChannel.require_solo_group &&
+            groupParticipantsCount !== null &&
+            groupParticipantsCount > 1
+          ) {
+            await enviarRespostaDiretaGrupo(
+              `🔒 *Trava de segurança do grupo ativa:* o grupo "${groupSubject || authorizedGroupChannel.name}" tem ${groupParticipantsCount} participantes.\n\nPor proteção, comandos no Mac só rodam quando *apenas você* está no grupo. Remova os outros participantes ou desative a trava "Apenas eu no grupo" em *WhatsApp → Janelas por Agente*.`,
+            );
+            return;
+          }
+
+          if (!(await isRemoteWhatsAppCommandsEnabled(org.id))) {
+            await enviarRespostaDiretaGrupo(
+              "🛑 *Comandos remotos no Mac estão pausados* pelo Kill-Switch global no painel (*Computador → Comandos WhatsApp*).\n\nReative a chave no painel para voltar a executar comandos por aqui.",
+            );
+            return;
+          }
+
+          let groupAgentName: string | null = null;
+          if (authorizedGroupChannel.default_agent_id) {
+            const agRes = await pool.query<{ name: string }>(
+              `SELECT name FROM public.agents WHERE id = $1 AND organization_id = $2 LIMIT 1`,
+              [authorizedGroupChannel.default_agent_id, org.id],
+            );
+            groupAgentName = agRes.rows[0]?.name ?? null;
+          }
+
+          const shortcutReply = await processarAtalhoGrupoWhatsApp({
+            organizationId: org.id,
+            channelId: authorizedGroupChannel.id,
+            channelCode: authorizedGroupChannel.code,
+            channelName: authorizedGroupChannel.name,
+            commandLevel: authorizedCommandLevel,
+            agentId: authorizedGroupChannel.default_agent_id,
+            agentName: groupAgentName,
+            text: cleanText,
+          });
+
+          if (shortcutReply !== null) {
+            console.log(
+              `[webhook/whatsapp] Grupo ${authorizedGroupChannel.code}: atalho "${cleanText.slice(0, 40)}" respondido diretamente.`,
+            );
+            await enviarRespostaDiretaGrupo(shortcutReply, {
+              id: authorizedGroupChannel.default_agent_id,
+              name: groupAgentName,
+            });
+            return;
+          }
+        }
+
         const preflightAgent = await resolveActiveWebhookAgent(pool, {
           organizationId: org.id,
-          activeAgentId: conversation.active_agent_id,
+          activeAgentId: authorizedGroupChannel?.default_agent_id ?? conversation.active_agent_id,
           instanceAgentId: matchedInstance?.agent_id,
         });
         const preflightCfg = (preflightAgent?.config || {}) as AgentConfigShape;
@@ -603,11 +869,7 @@ export async function POST(req: Request) {
               return;
             }
 
-            const isPersonalContactMode = Boolean(
-              matchedContact &&
-                (matchedContact.bot_mode === "pessoal" ||
-                  matchedContact.bot_mode === "avisar_dono"),
-            );
+            const isPersonalContactMode = isPersonalContact(matchedContact);
 
             const teamCtx = await loadInstanceTeam(innerPool, {
               organizationId: org.id,
@@ -615,10 +877,19 @@ export async function POST(req: Request) {
               instanceAgentId: currentInstance?.agent_id,
             });
 
-            let agent: Record<string, any> | null = null;
+            let agent: WebhookAgentRow | null = null;
             let effectiveHandoffSummary = currentConv?.handoff_summary ?? null;
 
-            if (isPersonalContactMode) {
+            if (authorizedGroupChannel?.default_agent_id) {
+              agent =
+                teamCtx.members.find((m) => m.agentId === authorizedGroupChannel.default_agent_id)
+                  ?.rawAgent ??
+                (await resolveActiveWebhookAgent(innerPool, {
+                  organizationId: org.id,
+                  activeAgentId: authorizedGroupChannel.default_agent_id,
+                  instanceAgentId: currentInstance?.agent_id,
+                }));
+            } else if (isPersonalContactMode) {
               // Personal contacts (family/friends) stay exclusively with Personal Secretary / Reception.
               agent =
                 teamCtx.entryAgent ??
@@ -786,7 +1057,7 @@ export async function POST(req: Request) {
               }));
             };
 
-            let effectiveAgent: Record<string, any> = agent;
+            let effectiveAgent: WebhookAgentRow = agent;
             let personalMeta: Record<string, unknown> | null = null;
             if (isPersonalContactMode && matchedContact) {
               const personalCtx = await loadPersonalReplyContext({
@@ -834,8 +1105,43 @@ export async function POST(req: Request) {
               return msgs;
             };
 
+            let groupMacRecipes: Array<{
+              slug: string;
+              name: string;
+              category: string;
+              description: string;
+            }> = [];
+            let groupSandboxFiles: string | null = null;
+            if (authorizedGroupChannel) {
+              const [recListRes, sandboxListRes] = await Promise.all([
+                innerPool.query<{
+                  slug: string;
+                  name: string;
+                  category: string;
+                  description: string;
+                }>(
+                  `SELECT slug, name, category, description
+                   FROM public.local_task_recipes
+                   WHERE organization_id = $1 AND is_active = true
+                   ORDER BY category ASC, name ASC`,
+                  [org.id],
+                ),
+                gerenciarArquivoSandbox({
+                  mode: "real",
+                  action: "list",
+                  area: "workspace",
+                  allowLocalComputerTasks: true,
+                  commandLevel: authorizedCommandLevel,
+                }).catch(() => null),
+              ]);
+              groupMacRecipes = recListRes.rows;
+              if (sandboxListRes?.ok && !sandboxListRes.simulated) {
+                groupSandboxFiles = sandboxListRes.output;
+              }
+            }
+
             const buildPayload = (
-              targetAgent: Record<string, any>,
+              targetAgent: WebhookAgentRow,
               extra: Record<string, unknown> = {},
             ) => {
               const colegas = !isPersonalContactMode
@@ -850,6 +1156,21 @@ export async function POST(req: Request) {
                   contato_telefone: contactPhone,
                   contato_nome: matchedContact?.name || senderName,
                   contato_jid: from,
+                  ...(authorizedGroupChannel
+                    ? {
+                        canal_grupo_autorizado: {
+                          id: authorizedGroupChannel.id,
+                          codigo: authorizedGroupChannel.code,
+                          nome: authorizedGroupChannel.name,
+                          nivel_comando: authorizedCommandLevel,
+                          apenas_dono_no_grupo: authorizedGroupChannel.require_solo_group,
+                        },
+                        ...(groupMacRecipes.length > 0
+                          ? { receitas_disponiveis_mac: groupMacRecipes }
+                          : {}),
+                        ...(groupSandboxFiles ? { scripts_sandbox_mac: groupSandboxFiles } : {}),
+                      }
+                    : {}),
                   ...(personalMeta ?? {}),
                   ...(matchedContact && !isPersonalContactMode
                     ? {
@@ -885,21 +1206,24 @@ export async function POST(req: Request) {
             let respostaTexto = "";
             let runId: string | null = null;
             let lastRunError = "";
-            let respondingAgent: Record<string, any> = effectiveAgent;
+            let respondingAgent: WebhookAgentRow = effectiveAgent;
 
             if (imp.ok) {
               const runWithSelfHeal = async (
-                targetAgent: Record<string, any>,
+                targetAgent: WebhookAgentRow,
                 payload: ReturnType<typeof buildPayload>,
               ) => {
                 let res = await runAgent({
                   supabase: imp.sessao.supabase,
-                  agent: targetAgent as any,
+                  agent: targetAgent,
                   organization: org,
                   user: { id: imp.sessao.userId, role: imp.sessao.role },
                   triggerKind: "webhook",
                   input: payload,
                   modo: "real",
+                  allowLocalComputerTasks: isOwnerSender,
+                  localCommandLevel: authorizedGroupChannel ? authorizedCommandLevel : undefined,
+                  localChannelId: authorizedGroupChannel?.id ?? null,
                 });
 
                 if (
@@ -918,12 +1242,17 @@ export async function POST(req: Request) {
                     );
                     res = await runAgent({
                       supabase: imp.sessao.supabase,
-                      agent: { ...targetAgent, model: DEFAULT_MODEL_ID } as any,
+                      agent: { ...targetAgent, model: DEFAULT_MODEL_ID },
                       organization: org,
                       user: { id: imp.sessao.userId, role: imp.sessao.role },
                       triggerKind: "webhook",
                       input: payload,
                       modo: "real",
+                      allowLocalComputerTasks: isOwnerSender,
+                      localCommandLevel: authorizedGroupChannel
+                        ? authorizedCommandLevel
+                        : undefined,
+                      localChannelId: authorizedGroupChannel?.id ?? null,
                     });
                   }
                 }

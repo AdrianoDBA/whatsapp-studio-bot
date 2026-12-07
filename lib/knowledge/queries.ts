@@ -17,7 +17,6 @@
  * ⚠️ FALA COM O BANCO. Não importe de um componente com "use client".
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { textoAjudaEmbedding } from "@/lib/ai/embeddings";
 import { listConfiguredAiProviders } from "@/lib/ai/resolve";
 import { EMBEDDING_PROVIDERS, PROVEDORES_SEM_EMBEDDING } from "@/lib/ai/types";
 import { logError } from "@/lib/logger";

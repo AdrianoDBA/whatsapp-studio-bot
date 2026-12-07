@@ -37,6 +37,7 @@ import type { ToolSet } from "ai";
 import { getAgentBySlug } from "@/lib/agents/queries";
 import { esperarFechamento, streamAgentRun } from "@/lib/agents/stream";
 import { getCurrentUser } from "@/lib/auth/guards";
+import { getLicenseStatus } from "@/lib/license/verify";
 import { logError } from "@/lib/logger";
 import { getOrgBySlug } from "@/lib/orgs/queries";
 import { createClient } from "@/lib/supabase/server";
@@ -117,6 +118,17 @@ function statusDaRecusa(texto: string): number {
 const SEM_FERRAMENTAS: ToolSet = {};
 
 export async function POST(req: Request): Promise<Response> {
+  const license = getLicenseStatus();
+  if (!license.valid) {
+    return new Response(
+      "Sistema aguardando chave de ativação neste computador. Acesse /ativar para desbloquear.",
+      {
+        status: 403,
+        headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+      },
+    );
+  }
+
   const user = await getCurrentUser();
   if (!user) {
     return new Response("Sua sessão expirou. Entre de novo.", { status: 401 });

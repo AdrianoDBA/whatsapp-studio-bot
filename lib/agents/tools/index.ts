@@ -21,6 +21,11 @@ import { calcularOrcamento } from "./calcular-orcamento";
 import { consultarDisponibilidade } from "./consultar-disponibilidade";
 import { consultarRegistros } from "./consultar-registros";
 import { devolverRecepcao } from "./devolver-recepcao";
+import { enviarCanalWhatsapp } from "./enviar-canal-whatsapp";
+import { executarComandoMac } from "./executar-comando-mac";
+import { executarTarefaComputador } from "./executar-tarefa-computador";
+import { gerenciarArquivosSandbox } from "./gerenciar-arquivos-sandbox";
+import { listarCapacidadesMac } from "./listar-capacidades-mac";
 import { mandarEmail } from "./mandar-email";
 import { reservarHorario } from "./reservar-horario";
 import { salvarRegistro } from "./salvar-registro";
@@ -41,6 +46,11 @@ export const TOOL_REGISTRY: readonly RegisteredTool[] = [
   devolverRecepcao,
   solicitarHumano,
   mandarEmail,
+  enviarCanalWhatsapp,
+  executarTarefaComputador,
+  listarCapacidadesMac,
+  gerenciarArquivosSandbox,
+  executarComandoMac,
 ];
 
 /** A ficha de uma ferramenta, do jeito que a tela precisa mostrar. */

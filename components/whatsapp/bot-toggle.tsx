@@ -1,8 +1,8 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { BotIcon, CheckCircle2Icon, PauseCircleIcon, PowerIcon } from "lucide-react";
+import { useEffect, useState, useTransition } from "react";
 import { toast } from "sonner";
-import { PowerIcon, BotIcon, CheckCircle2Icon, PauseCircleIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { alternarBotAction } from "@/lib/whatsapp/actions";
@@ -25,23 +25,36 @@ export function BotToggle({
   const [enabled, setEnabled] = useState(initialEnabled);
   const [pending, startTransition] = useTransition();
 
+  useEffect(() => {
+    setEnabled(initialEnabled);
+  }, [initialEnabled]);
+
   function handleToggle() {
     const nextState = !enabled;
     startTransition(async () => {
       // Otimista
       setEnabled(nextState);
 
-      const res = await alternarBotAction({ orgSlug, enabled: nextState, instanceId });
-      if (!res.ok) {
-        setEnabled(!nextState); // reverte em caso de erro
-        toast.error(res.error || "Erro ao alterar estado do bot.");
-        return;
-      }
+      try {
+        const res = await alternarBotAction({ orgSlug, enabled: nextState, instanceId });
+        if (!res.ok) {
+          setEnabled(!nextState); // reverte em caso de erro
+          toast.error(res.error || "Erro ao alterar estado do bot.");
+          return;
+        }
 
-      if (nextState) {
-        toast.success("🟢 Bot LIGADO com sucesso! As mensagens serão respondidas pela IA.");
-      } else {
-        toast.warning("⏸️ Bot DESLIGADO! O WhatsApp continuará recebendo mensagens, mas a IA não responderá.");
+        if (nextState) {
+          toast.success("🟢 Bot LIGADO com sucesso! As mensagens serão respondidas pela IA.");
+        } else {
+          toast.warning(
+            "⏸️ Bot DESLIGADO! O WhatsApp continuará recebendo mensagens, mas a IA não responderá.",
+          );
+        }
+      } catch {
+        setEnabled(!nextState);
+        toast.error(
+          "Não foi possível atualizar o bot agora. Recarregue a página e tente novamente.",
+        );
       }
     });
   }

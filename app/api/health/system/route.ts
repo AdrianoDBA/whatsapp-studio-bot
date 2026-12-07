@@ -1,10 +1,11 @@
 import { existsSync } from "node:fs";
 import { NextResponse } from "next/server";
+import { listConfiguredAiProviders } from "@/lib/ai";
 import { getLocalEmbeddingCacheDir, getLocalEmbeddingStatus } from "@/lib/ai/local-embeddings";
 import { trabalhadorEstaVivo } from "@/lib/automation/heartbeat";
 import { systemPool } from "@/lib/automation/pg";
-import { listConfiguredAiProviders } from "@/lib/ai";
 import { createClient } from "@/lib/supabase/server";
+import { gatewayAuthHeaders, getGatewayUrl } from "@/lib/whatsapp/gateway-client";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -30,9 +31,7 @@ export async function GET(req: Request) {
     const pool = systemPool();
     await pool.query("SELECT 1");
     dbOk = true;
-    const ext = await pool.query(
-      `SELECT 1 FROM pg_extension WHERE extname = 'vector' LIMIT 1`,
-    );
+    const ext = await pool.query(`SELECT 1 FROM pg_extension WHERE extname = 'vector' LIMIT 1`);
     pgvectorOk = ext.rows.length > 0;
 
     if (orgSlug) {
@@ -50,8 +49,8 @@ export async function GET(req: Request) {
   // 2. Gateway do WhatsApp (porta 5006)
   let gatewayOk = false;
   try {
-    const GATEWAY_URL = process.env.WHATSAPP_GATEWAY_URL || "http://127.0.0.1:5006";
-    const gw = await fetch(`${GATEWAY_URL}/status`, {
+    const gw = await fetch(`${getGatewayUrl()}/status`, {
+      headers: gatewayAuthHeaders(),
       cache: "no-store",
       signal: AbortSignal.timeout(1500),
     });

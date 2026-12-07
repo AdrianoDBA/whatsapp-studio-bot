@@ -1,17 +1,21 @@
 "use client";
 
 import {
+  ActivityIcon,
   AlertCircleIcon,
+  AlertTriangleIcon,
   CheckCircle2Icon,
   PlugIcon,
   PlusIcon,
   QrCodeIcon,
+  RadioIcon,
   RefreshCwIcon,
+  RotateCwIcon,
   SmartphoneIcon,
   Trash2Icon,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -20,16 +24,22 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { BotToggle } from "@/components/whatsapp/bot-toggle";
+import { ChannelsManager } from "@/components/whatsapp/channels-manager";
 import { InstanceTeamMap, type TeamAgentOption } from "@/components/whatsapp/instance-team-map";
 import {
   consultarStatusWhatsAppAction,
   criarInstanciaWhatsAppAction,
   desconectarWhatsAppAction,
+  reconectarWhatsAppAction,
   removerInstanciaWhatsAppAction,
+  renovarQrWhatsAppAction,
   salvarCloudApiAction,
   salvarNotificacoesDonoAction,
   solicitarQrCodeAction,
+  testarResumoDiarioAgoraAction,
+  type WhatsAppSessionHealthStatus,
 } from "@/lib/whatsapp/actions";
+import type { WhatsAppChannel, WhatsAppChannelDelivery } from "@/lib/whatsapp/channel-presets";
 import type { InstanceTeamMember } from "@/lib/whatsapp/routing";
 import type { WhatsAppInstance } from "@/lib/whatsapp/types";
 
@@ -37,6 +47,8 @@ type Props = {
   orgSlug: string;
   initialInstances: WhatsAppInstance[];
   initialTeams: InstanceTeamMember[];
+  initialChannels: WhatsAppChannel[];
+  initialDeliveries: WhatsAppChannelDelivery[];
   agents: TeamAgentOption[];
   canManage: boolean;
 };
@@ -45,6 +57,8 @@ export function WhatsAppClient({
   orgSlug,
   initialInstances,
   initialTeams,
+  initialChannels,
+  initialDeliveries,
   agents,
   canManage,
 }: Props) {
@@ -62,6 +76,7 @@ export function WhatsAppClient({
   });
   const [isLoading, setIsLoading] = useState(false);
   const [waitingForQr, setWaitingForQr] = useState(false);
+  const [healthMap, setHealthMap] = useState<Record<string, WhatsAppSessionHealthStatus>>({});
 
   // Add new number form
   const [showAddForm, setShowAddForm] = useState(false);
@@ -102,14 +117,16 @@ export function WhatsAppClient({
           sessionKey: instance.session_key,
         });
         if (res.ok && res.data) {
-          if (res.data.isConnected) {
+          const data = res.data;
+          setHealthMap((prev) => ({ ...prev, [instance.id]: data }));
+          if (data.isConnected) {
             setInstances((prev) =>
               prev.map((item) =>
                 item.id === instance.id
                   ? {
                       ...item,
                       status: "connected",
-                      phone_number: res.data?.phoneNumber || item.phone_number,
+                      phone_number: data.phoneNumber || item.phone_number,
                       qr_code: null,
                     }
                   : item,
@@ -125,8 +142,17 @@ export function WhatsAppClient({
             }
             return true;
           }
-          if (res.data.qrCode) {
-            setQrMap((prev) => ({ ...prev, [instance.id]: res.data?.qrCode || "" }));
+          if (data.status === "disconnected") {
+            setInstances((prev) =>
+              prev.map((item) =>
+                item.id === instance.id && item.status === "connected"
+                  ? { ...item, status: "disconnected" }
+                  : item,
+              ),
+            );
+          }
+          if (data.qrCode) {
+            setQrMap((prev) => ({ ...prev, [instance.id]: data.qrCode || "" }));
           }
         }
       } catch {
@@ -136,6 +162,19 @@ export function WhatsAppClient({
     },
     [orgSlug],
   );
+
+  const didInitialHealthCheck = useRef(false);
+
+  // Check live Gateway health once on mount for all Baileys instances
+  useEffect(() => {
+    if (didInitialHealthCheck.current) return;
+    didInitialHealthCheck.current = true;
+    for (const inst of initialInstances) {
+      if (inst.provider !== "cloud_api") {
+        void verificarStatus(inst, true);
+      }
+    }
+  }, [initialInstances, verificarStatus]);
 
   // Auto-poll while an instance is waiting for QR generation or scan
   useEffect(() => {
@@ -220,6 +259,68 @@ export function WhatsAppClient({
     }
   }
 
+  async function handleReconectar(inst: WhatsAppInstance) {
+    setIsLoading(true);
+    try {
+      const res = await reconectarWhatsAppAction({
+        orgSlug,
+        instanceId: inst.id,
+        sessionKey: inst.session_key,
+      });
+      if (!res.ok) {
+        toast.error(res.error || "Erro ao reconectar.");
+        return;
+      }
+      toast.info("Reconexão iniciada. Verificando status em alguns segundos...");
+      setTimeout(() => {
+        void verificarStatus(inst, true);
+      }, 2500);
+    } finally {
+      setIsLoading(false);
+    }
+  }
+
+  async function handleRenovarQr(inst: WhatsAppInstance) {
+    if (
+      !confirm(
+        `Renovar o QR Code de "${inst.instance_name || "Principal"}"? Isso limpa o pareamento atual e gera um novo QR para destravar a sincronização.`,
+      )
+    ) {
+      return;
+    }
+    setIsLoading(true);
+    try {
+      setSelectedQrInstanceId(inst.id);
+      const res = await renovarQrWhatsAppAction({
+        orgSlug,
+        instanceId: inst.id,
+        sessionKey: inst.session_key,
+      });
+      if (!res.ok) {
+        toast.error(res.error || "Erro ao renovar QR Code.");
+        return;
+      }
+      setInstances((prev) =>
+        prev.map((item) =>
+          item.id === inst.id
+            ? { ...item, status: "qr_ready", phone_number: null, qr_code: res.data?.qrCode || null }
+            : item,
+        ),
+      );
+      if (res.data?.qrCode) {
+        setQrMap((prev) => ({ ...prev, [inst.id]: res.data?.qrCode || "" }));
+        setWaitingForQr(false);
+        toast.success("Novo QR Code gerado! Escaneie com o WhatsApp do celular.");
+      } else {
+        setWaitingForQr(true);
+        toast.info("Gerando novo QR Code limpo... Aguarde alguns segundos.");
+      }
+      router.refresh();
+    } finally {
+      setIsLoading(false);
+    }
+  }
+
   async function handleCriarNumero(e: React.FormEvent) {
     e.preventDefault();
     setIsLoading(true);
@@ -291,14 +392,18 @@ export function WhatsAppClient({
 
   return (
     <Tabs defaultValue="numeros" className="space-y-6">
-      <TabsList className="grid w-full max-w-md grid-cols-2">
+      <TabsList className="grid w-full max-w-2xl grid-cols-3">
         <TabsTrigger value="numeros" className="gap-1.5 text-xs">
           <QrCodeIcon className="h-3.5 w-3.5" />
           Números &amp; Notificações
         </TabsTrigger>
+        <TabsTrigger value="janelas" className="gap-1.5 text-xs">
+          <RadioIcon className="h-3.5 w-3.5" />
+          Janelas por Agente ({initialChannels.length})
+        </TabsTrigger>
         <TabsTrigger value="avancado" className="gap-1.5 text-xs">
           <PlugIcon className="h-3.5 w-3.5" />
-          Avançado (Meta Cloud API)
+          Avançado (Cloud API)
         </TabsTrigger>
       </TabsList>
 
@@ -400,6 +505,13 @@ export function WhatsAppClient({
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             {instances.map((inst) => {
               const isConn = inst.status === "connected";
+              const health = healthMap[inst.id];
+              const isSyncStuck = Boolean(
+                isConn && health && (health.syncStuck || health.needsQrRepair),
+              );
+              const isRealtimeOk = Boolean(
+                isConn && health?.wsOpen && health.receivedPendingNotifications && !isSyncStuck,
+              );
               return (
                 <Card key={inst.id} className="border-border/80">
                   <CardHeader className="pb-3 flex flex-row items-start justify-between gap-2">
@@ -434,6 +546,45 @@ export function WhatsAppClient({
                   </CardHeader>
 
                   <CardContent className="space-y-4">
+                    {isConn && health && (
+                      <div className="space-y-2">
+                        {isSyncStuck ? (
+                          <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300 space-y-2">
+                            <div className="flex items-start gap-2 font-medium">
+                              <AlertTriangleIcon className="h-4 w-4 shrink-0 mt-0.5 text-amber-500" />
+                              <span>
+                                Fila offline do WhatsApp travada — mensagens novas podem não chegar
+                                no celular.
+                              </span>
+                            </div>
+                            <p className="text-[11px] opacity-90">
+                              Clique em &quot;Renovar QR Code&quot; para criar um pareamento limpo
+                              (seus contatos continuam salvos).
+                            </p>
+                          </div>
+                        ) : isRealtimeOk ? (
+                          <div className="flex items-center justify-between rounded-md border border-emerald-500/25 bg-emerald-500/5 px-2.5 py-1.5 text-[11px] text-emerald-600 dark:text-emerald-400">
+                            <span className="flex items-center gap-1.5 font-medium">
+                              <ActivityIcon className="h-3.5 w-3.5" />
+                              Sincronizado em tempo real
+                            </span>
+                            {health.decryptFailures > 0 && (
+                              <span className="text-[10px] text-muted-foreground">
+                                Falhas E2E: {health.decryptFailures}
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-1.5 rounded-md border border-border/60 bg-muted/30 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+                            <RefreshCwIcon className="h-3 w-3 animate-spin" />
+                            {health.wsOpen
+                              ? "Sincronizando fila inicial do WhatsApp..."
+                              : "Verificando conexão com o Gateway..."}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     <InstanceTeamMap
                       orgSlug={orgSlug}
                       instanceId={inst.id}
@@ -452,17 +603,44 @@ export function WhatsAppClient({
                         variant="compact"
                       />
 
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         {isConn ? (
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => handleDesconectar(inst)}
-                            disabled={isLoading}
-                            className="h-7 text-xs text-destructive hover:text-destructive"
-                          >
-                            Desconectar
-                          </Button>
+                          <>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => handleReconectar(inst)}
+                              disabled={isLoading}
+                              title="Reiniciar WebSocket mantendo pareamento"
+                              className="h-7 text-xs gap-1"
+                            >
+                              <RotateCwIcon className="h-3 w-3" />
+                              Reconectar
+                            </Button>
+                            <Button
+                              variant={isSyncStuck ? "default" : "outline"}
+                              size="sm"
+                              onClick={() => handleRenovarQr(inst)}
+                              disabled={isLoading}
+                              className={
+                                isSyncStuck
+                                  ? "h-7 text-xs gap-1 bg-amber-600 hover:bg-amber-700 text-white"
+                                  : "h-7 text-xs gap-1"
+                              }
+                            >
+                              <QrCodeIcon className="h-3 w-3" />
+                              Renovar QR Code
+                            </Button>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => handleDesconectar(inst)}
+                              disabled={isLoading}
+                              className="h-7 text-xs text-destructive hover:text-destructive"
+                            >
+                              Desconectar
+                            </Button>
+                          </>
                         ) : (
                           <Button
                             size="sm"
@@ -630,15 +808,54 @@ export function WhatsAppClient({
                 </label>
               </div>
 
-              <Button type="submit" disabled={isLoading} variant="outline" size="sm">
-                {isLoading ? "Salvando..." : "Salvar Preferências"}
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button type="submit" disabled={isLoading} variant="outline" size="sm">
+                  {isLoading ? "Salvando..." : "Salvar Preferências"}
+                </Button>
+                <Button
+                  type="button"
+                  disabled={isLoading}
+                  variant="secondary"
+                  size="sm"
+                  onClick={async () => {
+                    setIsLoading(true);
+                    try {
+                      const res = await testarResumoDiarioAgoraAction(orgSlug);
+                      if (!res.ok) {
+                        toast.error(res.error || "Não foi possível enviar o resumo de teste.");
+                        return;
+                      }
+                      toast.success("Resumo diário enviado agora para o WhatsApp do responsável!");
+                    } finally {
+                      setIsLoading(false);
+                    }
+                  }}
+                >
+                  Testar Resumo 19h Agora
+                </Button>
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                Ao salvar com &quot;Resumo diário às 19h&quot; marcado, a automação das 19:00 passa
+                automaticamente para o modo real.
+              </p>
             </form>
           </CardContent>
         </Card>
       </TabsContent>
 
-      {/* Tab 2: Meta Cloud API Oficial (avançado) */}
+      {/* Tab 2: Janelas Separadas por Agente / Código */}
+      <TabsContent value="janelas">
+        <ChannelsManager
+          orgSlug={orgSlug}
+          initialChannels={initialChannels}
+          initialDeliveries={initialDeliveries}
+          agents={agents}
+          instances={instances}
+          canManage={canManage}
+        />
+      </TabsContent>
+
+      {/* Tab 3: Meta Cloud API Oficial (avançado) */}
       <TabsContent value="avancado">
         <Card>
           <CardHeader>

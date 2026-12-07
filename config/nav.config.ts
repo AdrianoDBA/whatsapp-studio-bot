@@ -15,6 +15,7 @@ import {
   PlugIcon,
   ShieldIcon,
   SmartphoneIcon,
+  TerminalIcon,
   UserIcon,
   UsersIcon,
 } from "lucide-react";
@@ -47,6 +48,13 @@ export const navItems: NavItem[] = [
 
   // Grupo 2: Canais & Inteligência
   { path: "/whatsapp", label: "WhatsApp", icon: SmartphoneIcon, group: "canais" },
+  {
+    path: "/computador",
+    label: "Computador (Mac)",
+    icon: TerminalIcon,
+    group: "canais",
+    roles: ["owner", "admin"],
+  },
   { path: "/conhecimento", label: "Conhecimento", icon: BookOpenIcon, group: "canais" },
   {
     path: "/automacoes",

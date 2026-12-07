@@ -29,6 +29,7 @@ import { getAppUrl } from "@/lib/app-url";
 import { processarDocumento } from "@/lib/knowledge/ingest";
 import { budgetBlockedMessageFromStatus } from "@/lib/limits/messages";
 import { logError } from "@/lib/logger";
+import { coletarDadosResumoDiario } from "./daily-summary";
 import { entregarResultado, lerEntrega } from "./entrega";
 import { createImpersonatedClient } from "./impersonate";
 import {
@@ -390,13 +391,14 @@ export async function executarTrabalho(jobId: string, workerId: string): Promise
     //     existe desde a migration `20260821110000_agente_que_age.sql`.
     // Ou seja: dá pra ler sem migration nova e sem tocar no formato do
     // `payload` do job (que `montarEntrada` já lê com um formato específico).
-    let agendamento: { name: string; modo: string; entrega: unknown } | null = null;
+    let agendamento: { slug?: string | null; name: string; modo: string; entrega: unknown } | null =
+      null;
     let modo: ModoDeExecucao = "ensaio";
 
     if (job.sourceKind === "schedule" && job.sourceId) {
       const { data, error } = await sessao.sessao.supabase
         .from("schedules")
-        .select("name, modo, entrega")
+        .select("slug, name, modo, entrega")
         .eq("id", job.sourceId)
         .maybeSingle();
       if (error) logError("automation/lerAgendamento", error);
@@ -416,6 +418,31 @@ export async function executarTrabalho(jobId: string, workerId: string): Promise
     }
 
     // ---------------------------------------------------------------------
+    // 6c. Enriquecimento com dados reais para o Resumo Diário às 19h
+    // ---------------------------------------------------------------------
+    let entradaEfetiva = entrada;
+    const entregaDaRotina = lerEntrega(agendamento?.entrega ?? null);
+    if (
+      job.sourceKind === "schedule" &&
+      (agendamento?.slug === "resumo-diario" || entregaDaRotina.tipo === "whatsapp_dono")
+    ) {
+      try {
+        const snapshot = await coletarDadosResumoDiario(job.organizationId);
+        entradaEfetiva = {
+          ...entrada,
+          data: {
+            ...(entrada.data ?? {}),
+            resumo_do_dia_dados_reais: snapshot,
+            instrucao_sistema:
+              "Use EXCLUSIVAMENTE os números e itens reais em `resumo_do_dia_dados_reais` para montar um resumo executivo curto e objetivo para o dono receber no WhatsApp. Nunca diga que não tem acesso aos dados ou que não executa rotinas.",
+          },
+        };
+      } catch (err) {
+        logError("automation/coletarDadosResumoDiario", err);
+      }
+    }
+
+    // ---------------------------------------------------------------------
     // 7. O MESMO motor do painel e do chat
     // ---------------------------------------------------------------------
     const resultado = await runAgent({
@@ -426,9 +453,12 @@ export async function executarTrabalho(jobId: string, workerId: string): Promise
       // decide quais ferramentas com `requiresRole` este agente pode usar.
       user: { id: sessao.sessao.userId, role: sessao.sessao.role },
       triggerKind: GATILHO_POR_FONTE[job.sourceKind],
-      input: entrada,
+      input: entradaEfetiva,
       timeoutMs: TETO_DE_TEMPO_DO_TRABALHO_MS,
       modo,
+      allowLocalComputerTasks:
+        job.sourceKind === "schedule" &&
+        (sessao.sessao.role === "owner" || sessao.sessao.role === "admin"),
     });
 
     // ---------------------------------------------------------------------

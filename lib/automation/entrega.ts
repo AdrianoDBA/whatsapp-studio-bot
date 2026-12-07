@@ -78,6 +78,7 @@ export const entregaSchema = z.discriminatedUnion("tipo", [
   z.object({ tipo: z.literal("nenhuma") }),
   entregaPorEmail,
   z.object({ tipo: z.literal("whatsapp_dono") }),
+  z.object({ tipo: z.literal("whatsapp_canal"), canal: z.string().trim().min(1).max(64) }),
   // Aceito no banco desde já; a tela só passa a oferecer na onda das conexões.
   z.object({ tipo: z.literal("conexao"), slug: z.string().min(1), caminho: z.string().min(1) }),
 ]);
@@ -109,6 +110,7 @@ export const entregaDeEntradaSchema = z.discriminatedUnion("tipo", [
   z.object({ tipo: z.literal("nenhuma") }),
   entregaPorEmail,
   z.object({ tipo: z.literal("whatsapp_dono") }),
+  z.object({ tipo: z.literal("whatsapp_canal"), canal: z.string().trim().min(1).max(64) }),
 ]);
 
 export type Entrega = z.infer<typeof entregaSchema>;
@@ -135,6 +137,19 @@ export async function entregarResultado(p: {
     }
     const r = await p.acoes.whatsappDono({
       tipo: "daily_summary",
+      mensagem: `📊 *${p.nomeDaAutomacao}*\n\n${p.output}\n\n🔗 Detalhes: ${p.linkDaExecucao}`,
+    });
+    if (!r.ok) return { ok: false, erro: r.erro };
+    return { ok: true, simulado: r.simulado };
+  }
+
+  if (p.entrega.tipo === "whatsapp_canal") {
+    if (!p.acoes.canalWhatsApp) {
+      return { ok: false, erro: "Canal multi-janela no WhatsApp não disponível." };
+    }
+    const r = await p.acoes.canalWhatsApp({
+      canal: p.entrega.canal,
+      prioridade: "info",
       mensagem: `📊 *${p.nomeDaAutomacao}*\n\n${p.output}\n\n🔗 Detalhes: ${p.linkDaExecucao}`,
     });
     if (!r.ok) return { ok: false, erro: r.erro };

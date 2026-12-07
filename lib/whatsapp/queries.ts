@@ -3,10 +3,11 @@
  */
 import { logError } from "@/lib/logger";
 import { createClient } from "@/lib/supabase/server";
+import { gatewayAuthHeaders, getGatewayUrl } from "./gateway-client";
 import type { InstanceTeamMember, InstanceTeamRole } from "./routing";
 import type { WhatsAppInstance } from "./types";
 
-const GATEWAY_URL = process.env.WHATSAPP_GATEWAY_URL || "http://127.0.0.1:5006";
+const GATEWAY_URL = getGatewayUrl();
 
 async function syncGatewayStatusIfNeeded(
   supabase: Awaited<ReturnType<typeof createClient>>,
@@ -21,7 +22,7 @@ async function syncGatewayStatusIfNeeded(
   try {
     const res = await fetch(`${GATEWAY_URL}/session/${encodeURIComponent(sessionKey)}/status`, {
       method: "GET",
-      headers: { "Content-Type": "application/json" },
+      headers: gatewayAuthHeaders({ "Content-Type": "application/json" }),
       cache: "no-store",
       signal: AbortSignal.timeout(350),
     });

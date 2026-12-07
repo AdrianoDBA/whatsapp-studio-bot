@@ -983,6 +983,229 @@ export type Database = {
         };
         Relationships: [];
       };
+      local_command_approvals: {
+        Row: {
+          agent_id: string | null;
+          channel_id: string | null;
+          command_payload: Json;
+          command_summary: string;
+          confirmation_code: string;
+          created_at: string;
+          exit_code: number | null;
+          expires_at: string;
+          id: string;
+          organization_id: string;
+          resolved_at: string | null;
+          result_stderr: string | null;
+          result_stdout: string | null;
+          runner_kind: string;
+          status: string;
+          working_dir: string;
+        };
+        Insert: {
+          agent_id?: string | null;
+          channel_id?: string | null;
+          command_payload?: Json;
+          command_summary: string;
+          confirmation_code: string;
+          created_at?: string;
+          exit_code?: number | null;
+          expires_at: string;
+          id?: string;
+          organization_id: string;
+          resolved_at?: string | null;
+          result_stderr?: string | null;
+          result_stdout?: string | null;
+          runner_kind: string;
+          status?: string;
+          working_dir: string;
+        };
+        Update: {
+          agent_id?: string | null;
+          channel_id?: string | null;
+          command_payload?: Json;
+          command_summary?: string;
+          confirmation_code?: string;
+          created_at?: string;
+          exit_code?: number | null;
+          expires_at?: string;
+          id?: string;
+          organization_id?: string;
+          resolved_at?: string | null;
+          result_stderr?: string | null;
+          result_stdout?: string | null;
+          runner_kind?: string;
+          status?: string;
+          working_dir?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "local_command_approvals_agent_id_fkey";
+            columns: ["agent_id"];
+            isOneToOne: false;
+            referencedRelation: "agents";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "local_command_approvals_channel_id_fkey";
+            columns: ["channel_id"];
+            isOneToOne: false;
+            referencedRelation: "whatsapp_channels";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "local_command_approvals_organization_id_fkey";
+            columns: ["organization_id"];
+            isOneToOne: false;
+            referencedRelation: "organizations";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      local_task_recipes: {
+        Row: {
+          allow_owner_whatsapp: boolean;
+          category: string;
+          command_spec: Json;
+          created_at: string;
+          created_by: string | null;
+          default_channel_code: string | null;
+          description: string;
+          id: string;
+          is_active: boolean;
+          max_output_bytes: number;
+          name: string;
+          organization_id: string;
+          risk_level: string;
+          runner: string;
+          slug: string;
+          timeout_ms: number;
+          updated_at: string;
+        };
+        Insert: {
+          allow_owner_whatsapp?: boolean;
+          category: string;
+          command_spec?: Json;
+          created_at?: string;
+          created_by?: string | null;
+          default_channel_code?: string | null;
+          description: string;
+          id?: string;
+          is_active?: boolean;
+          max_output_bytes?: number;
+          name: string;
+          organization_id: string;
+          risk_level?: string;
+          runner?: string;
+          slug: string;
+          timeout_ms?: number;
+          updated_at?: string;
+        };
+        Update: {
+          allow_owner_whatsapp?: boolean;
+          category?: string;
+          command_spec?: Json;
+          created_at?: string;
+          created_by?: string | null;
+          default_channel_code?: string | null;
+          description?: string;
+          id?: string;
+          is_active?: boolean;
+          max_output_bytes?: number;
+          name?: string;
+          organization_id?: string;
+          risk_level?: string;
+          runner?: string;
+          slug?: string;
+          timeout_ms?: number;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "local_task_recipes_organization_id_fkey";
+            columns: ["organization_id"];
+            isOneToOne: false;
+            referencedRelation: "organizations";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      local_task_runs: {
+        Row: {
+          agent_id: string | null;
+          created_at: string;
+          duration_ms: number;
+          exit_code: number | null;
+          id: string;
+          mode: string;
+          notified_channel: string | null;
+          organization_id: string;
+          params: Json;
+          recipe_id: string | null;
+          recipe_slug: string;
+          status: string;
+          stderr_excerpt: string | null;
+          stdout_excerpt: string | null;
+          triggered_by: string;
+        };
+        Insert: {
+          agent_id?: string | null;
+          created_at?: string;
+          duration_ms?: number;
+          exit_code?: number | null;
+          id?: string;
+          mode?: string;
+          notified_channel?: string | null;
+          organization_id: string;
+          params?: Json;
+          recipe_id?: string | null;
+          recipe_slug: string;
+          status: string;
+          stderr_excerpt?: string | null;
+          stdout_excerpt?: string | null;
+          triggered_by: string;
+        };
+        Update: {
+          agent_id?: string | null;
+          created_at?: string;
+          duration_ms?: number;
+          exit_code?: number | null;
+          id?: string;
+          mode?: string;
+          notified_channel?: string | null;
+          organization_id?: string;
+          params?: Json;
+          recipe_id?: string | null;
+          recipe_slug?: string;
+          status?: string;
+          stderr_excerpt?: string | null;
+          stdout_excerpt?: string | null;
+          triggered_by?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "local_task_runs_agent_id_fkey";
+            columns: ["agent_id"];
+            isOneToOne: false;
+            referencedRelation: "agents";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "local_task_runs_organization_id_fkey";
+            columns: ["organization_id"];
+            isOneToOne: false;
+            referencedRelation: "organizations";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "local_task_runs_recipe_id_fkey";
+            columns: ["recipe_id"];
+            isOneToOne: false;
+            referencedRelation: "local_task_recipes";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       memberships: {
         Row: {
           created_at: string;
@@ -1155,6 +1378,7 @@ export type Database = {
           quick_status: string;
           quick_status_note: string | null;
           quick_status_until: string | null;
+          remote_whatsapp_commands_enabled: boolean;
           timezone: string;
           updated_at: string;
         };
@@ -1169,6 +1393,7 @@ export type Database = {
           quick_status?: string;
           quick_status_note?: string | null;
           quick_status_until?: string | null;
+          remote_whatsapp_commands_enabled?: boolean;
           timezone?: string;
           updated_at?: string;
         };
@@ -1183,6 +1408,7 @@ export type Database = {
           quick_status?: string;
           quick_status_note?: string | null;
           quick_status_until?: string | null;
+          remote_whatsapp_commands_enabled?: boolean;
           timezone?: string;
           updated_at?: string;
         };
@@ -1587,6 +1813,149 @@ export type Database = {
             columns: ["run_as"];
             isOneToOne: false;
             referencedRelation: "profiles";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      whatsapp_channel_deliveries: {
+        Row: {
+          agent_id: string | null;
+          channel_id: string;
+          created_at: string;
+          error_message: string | null;
+          id: string;
+          message_preview: string;
+          organization_id: string;
+          priority: string;
+          status: string;
+        };
+        Insert: {
+          agent_id?: string | null;
+          channel_id: string;
+          created_at?: string;
+          error_message?: string | null;
+          id?: string;
+          message_preview: string;
+          organization_id: string;
+          priority?: string;
+          status: string;
+        };
+        Update: {
+          agent_id?: string | null;
+          channel_id?: string;
+          created_at?: string;
+          error_message?: string | null;
+          id?: string;
+          message_preview?: string;
+          organization_id?: string;
+          priority?: string;
+          status?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "whatsapp_channel_deliveries_agent_id_fkey";
+            columns: ["agent_id"];
+            isOneToOne: false;
+            referencedRelation: "agents";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "whatsapp_channel_deliveries_channel_id_fkey";
+            columns: ["channel_id"];
+            isOneToOne: false;
+            referencedRelation: "whatsapp_channels";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "whatsapp_channel_deliveries_organization_id_fkey";
+            columns: ["organization_id"];
+            isOneToOne: false;
+            referencedRelation: "organizations";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      whatsapp_channels: {
+        Row: {
+          allow_inbound_commands: boolean;
+          code: string;
+          command_level: number;
+          created_at: string;
+          created_by: string | null;
+          default_agent_id: string | null;
+          description: string | null;
+          id: string;
+          instance_id: string | null;
+          is_active: boolean;
+          name: string;
+          organization_id: string;
+          rate_limit_per_hour: number;
+          require_solo_group: boolean;
+          signature_prefix: string | null;
+          target_jid: string;
+          target_type: string;
+          updated_at: string;
+        };
+        Insert: {
+          allow_inbound_commands?: boolean;
+          code: string;
+          command_level?: number;
+          created_at?: string;
+          created_by?: string | null;
+          default_agent_id?: string | null;
+          description?: string | null;
+          id?: string;
+          instance_id?: string | null;
+          is_active?: boolean;
+          name: string;
+          organization_id: string;
+          rate_limit_per_hour?: number;
+          require_solo_group?: boolean;
+          signature_prefix?: string | null;
+          target_jid: string;
+          target_type?: string;
+          updated_at?: string;
+        };
+        Update: {
+          allow_inbound_commands?: boolean;
+          code?: string;
+          command_level?: number;
+          created_at?: string;
+          created_by?: string | null;
+          default_agent_id?: string | null;
+          description?: string | null;
+          id?: string;
+          instance_id?: string | null;
+          is_active?: boolean;
+          name?: string;
+          organization_id?: string;
+          rate_limit_per_hour?: number;
+          require_solo_group?: boolean;
+          signature_prefix?: string | null;
+          target_jid?: string;
+          target_type?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "whatsapp_channels_default_agent_id_fkey";
+            columns: ["default_agent_id"];
+            isOneToOne: false;
+            referencedRelation: "agents";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "whatsapp_channels_instance_id_fkey";
+            columns: ["instance_id"];
+            isOneToOne: false;
+            referencedRelation: "whatsapp_instances";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "whatsapp_channels_organization_id_fkey";
+            columns: ["organization_id"];
+            isOneToOne: false;
+            referencedRelation: "organizations";
             referencedColumns: ["id"];
           },
         ];

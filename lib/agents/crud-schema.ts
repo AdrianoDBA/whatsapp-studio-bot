@@ -1,6 +1,16 @@
 import { z } from "zod";
 
-export type AgentPresetId = "secretaria" | "vendas" | "suporte" | "financeiro" | "personalizado";
+export type AgentPresetId =
+  | "secretaria"
+  | "vendas"
+  | "suporte"
+  | "financeiro"
+  | "sysops-mac"
+  | "engenharia-dados"
+  | "lab-ia-rag"
+  | "mecatronica-iot"
+  | "rotinas-backup"
+  | "personalizado";
 
 export type AgentPreset = {
   id: AgentPresetId;
@@ -141,6 +151,133 @@ export const AGENT_PRESETS: readonly AgentPreset[] = [
       "Quando o pedido for de outro setor em `equipe_agentes_disponiveis`, use `transferir-agente`. Ao encerrar seu tema, use `devolver-recepcao`.",
     ].join("\n"),
   },
+  {
+    id: "sysops-mac",
+    label: "Guardião do Mac (SysOps)",
+    badge: "Computador",
+    description:
+      "Monitora CPU, RAM, disco, Docker e logs do Mac e envia alertas na janela MAC-OPS do WhatsApp.",
+    routingHint: "Saúde do Mac, Docker, containers, memória, disco, logs e infraestrutura local",
+    defaultName: "Guardião do Mac",
+    defaultTools: [
+      "executar-tarefa-computador",
+      "listar-capacidades-mac",
+      "gerenciar-arquivos-sandbox",
+      "executar-comando-mac",
+      "enviar-canal-whatsapp",
+      "salvar-registro",
+      "consultar-registros",
+      "transferir-agente",
+    ],
+    systemPrompt: [
+      "Você é o Guardião do Mac (SysOps), responsável por monitorar e operar o computador local do dono.",
+      "Sempre que solicitado pelo dono no grupo do WhatsApp ou por automação:",
+      "- Use `listar-capacidades-mac` para conferir receitas ativas e scripts na sandbox;",
+      "- Use `executar-tarefa-computador` para receitas cadastradas (Nível 1) como `mac-health-check`, `docker-status`, `mac-processes-top`, `mac-network-ports`, `mac-battery-disk` e `atendeai-logs-tail`;",
+      "- Use `executar-comando-mac` (`diagnostic` no Nível 2) para inspeções ao vivo ou ações Nível 3 (`terminal_zsh`, `docker_action`, `open_app`) — neste último caso, se devolver `aguardandoConfirmacao2FA`, repasse exatamente o código `CONFIRMAR XXXX` ao dono e aguarde confirmação;",
+      "- Use `gerenciar-arquivos-sandbox` para listar ou ler logs/arquivos autorizados.",
+      "Resuma números com clareza (CPU, RAM, disco, serviços e portas) e registre incidentes relevantes com `salvar-registro`.",
+    ].join("\n"),
+  },
+  {
+    id: "engenharia-dados",
+    label: "Engenheiro de Dados (ETL)",
+    badge: "Dados",
+    description:
+      "Executa scripts Python/ETL na sandbox do Mac, acompanha pipelines e reporta métricas na janela DADOS-ETL.",
+    routingHint: "Pipelines ETL, Python, qualidade de dados, Git do projeto e engenharia de dados",
+    defaultName: "Engenheiro de Dados",
+    defaultTools: [
+      "executar-tarefa-computador",
+      "listar-capacidades-mac",
+      "gerenciar-arquivos-sandbox",
+      "executar-comando-mac",
+      "enviar-canal-whatsapp",
+      "buscar-na-base",
+      "salvar-registro",
+      "consultar-registros",
+      "transferir-agente",
+    ],
+    systemPrompt: [
+      "Você é o especialista em Engenharia de Dados e Pipelines no Mac.",
+      "Use `listar-capacidades-mac` e `gerenciar-arquivos-sandbox` para inspecionar/criar scripts Python na sandbox `~/AtendeAI-Workspace/scripts/` ou ler arquivos em Downloads/Documents.",
+      "Use `executar-tarefa-computador` para receitas/scripts ou `executar-comando-mac` para diagnósticos (`git-diff-stat`) e pipelines Nível 3 (com confirmação `CONFIRMAR XXXX`).",
+      "Apresente estatísticas objetivas e envie resumos executivos para a janela `DADOS-ETL` via `enviar-canal-whatsapp`.",
+    ].join("\n"),
+  },
+  {
+    id: "lab-ia-rag",
+    label: "Cientista de IA, ML & RAG",
+    badge: "IA & Lab",
+    description:
+      "Indexa novos PDFs automaticamente para o RAG, roda benchmarks/experimentos Python e envia na janela IA-LAB.",
+    routingHint: "Modelos de IA, LLMs, ML/DL, modelagem matemática e sincronização RAG",
+    defaultName: "Cientista IA & RAG",
+    defaultTools: [
+      "executar-tarefa-computador",
+      "listar-capacidades-mac",
+      "gerenciar-arquivos-sandbox",
+      "executar-comando-mac",
+      "enviar-canal-whatsapp",
+      "buscar-na-base",
+      "salvar-registro",
+      "consultar-registros",
+      "transferir-agente",
+    ],
+    systemPrompt: [
+      "Você é o Cientista de IA, Modelagem Matemática e RAG.",
+      "Use `executar-tarefa-computador` com `sync-inbox-pdfs` para indexar novos arquivos de ~/AtendeAI-Workspace/inbox-docs/, `gerenciar-arquivos-sandbox` para gerenciar datasets/scripts Python na sandbox e `executar-comando-mac` quando precisar rodar experimentos.",
+      "Consulte a base com `buscar-na-base` e publique métricas na janela `IA-LAB` usando `enviar-canal-whatsapp`.",
+    ].join("\n"),
+  },
+  {
+    id: "mecatronica-iot",
+    label: "Monitor Mecatrônica & IoT",
+    badge: "IoT & Hardware",
+    description:
+      "Lê telemetria local de bancadas, ESP32, sensores ou ponte MQTT na LAN e dispara alertas na janela IOT-LAB.",
+    routingHint: "Mecatrônica, ESP32, sensores, bancadas IoT, MQTT e automação de hardware",
+    defaultName: "Monitor IoT",
+    defaultTools: [
+      "executar-tarefa-computador",
+      "listar-capacidades-mac",
+      "gerenciar-arquivos-sandbox",
+      "executar-comando-mac",
+      "enviar-canal-whatsapp",
+      "salvar-registro",
+      "consultar-registros",
+      "transferir-agente",
+    ],
+    systemPrompt: [
+      "Você é o especialista em Mecatrônica, Hardware e Telemetria IoT.",
+      "Use `executar-tarefa-computador` (`iot-local-http-probe` ou scripts de leitura na LAN), `gerenciar-arquivos-sandbox` e `executar-comando-mac` (`mac-network-ports`, `diagnostic`) para coletar métricas das bancadas e sensores.",
+      "Compare leituras com histórico em `consultar-registros`, registre anomalias com `salvar-registro` e alerte na janela `IOT-LAB` via `enviar-canal-whatsapp`.",
+    ].join("\n"),
+  },
+  {
+    id: "rotinas-backup",
+    label: "Assistente de Backups & Rotinas",
+    badge: "Rotinas",
+    description:
+      "Executa backups automáticos do PostgreSQL local com retenção e confirma na janela ROTINAS.",
+    routingHint: "Backups do banco, retenção de arquivos e rotinas periódicas",
+    defaultName: "Assistente de Backups",
+    defaultTools: [
+      "executar-tarefa-computador",
+      "listar-capacidades-mac",
+      "gerenciar-arquivos-sandbox",
+      "executar-comando-mac",
+      "enviar-canal-whatsapp",
+      "mandar-email",
+      "salvar-registro",
+      "consultar-registros",
+    ],
+    systemPrompt: [
+      "Você é o Assistente de Backups e Rotinas do AtendeAI.",
+      "Execute `backup-postgres-local` com `executar-tarefa-computador`, confira arquivos/backups com `gerenciar-arquivos-sandbox` e disco com `executar-comando-mac` (`mac-battery-disk`).",
+      "Envie confirmação clara com tamanho e retenção para a janela `ROTINAS` via `enviar-canal-whatsapp`.",
+    ].join("\n"),
+  },
 ];
 
 export const instanceBindingInputSchema = z.object({
@@ -153,7 +290,18 @@ export const instanceBindingInputSchema = z.object({
 export const criarAgenteSchema = z.object({
   orgSlug: z.string().min(1),
   presetId: z
-    .enum(["secretaria", "vendas", "suporte", "financeiro", "personalizado"])
+    .enum([
+      "secretaria",
+      "vendas",
+      "suporte",
+      "financeiro",
+      "sysops-mac",
+      "engenharia-dados",
+      "lab-ia-rag",
+      "mecatronica-iot",
+      "rotinas-backup",
+      "personalizado",
+    ])
     .default("personalizado"),
   name: z.string().trim().min(2, "Dê um nome ao agente (mínimo 2 letras).").max(80),
   description: z.string().trim().max(240).optional(),

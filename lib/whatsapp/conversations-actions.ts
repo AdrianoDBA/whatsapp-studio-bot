@@ -1,10 +1,15 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { z } from "zod";
+import type { z } from "zod";
 import type { ActionResult } from "@/lib/action-result";
 import { requireOrgMember } from "@/lib/auth/guards";
 import { systemPool } from "@/lib/automation/pg";
+import {
+  parseGroupSlashCommand,
+  processarAtalhoGrupoWhatsApp,
+} from "@/lib/computer/group-commands";
+import { type CommandLevel, isRemoteWhatsAppCommandsEnabled } from "@/lib/computer/mac-commands";
 import { logError } from "@/lib/logger";
 import { createClient } from "@/lib/supabase/server";
 import {
@@ -146,6 +151,74 @@ export async function enviarMensagemManualAction(
        WHERE id = $3`,
       [parsed.data.mensagem.slice(0, 200), shouldPauseBot, conv.id],
     );
+
+    const targetJid = conv.contact_jid || "";
+    const parsedSlash = parseGroupSlashCommand(parsed.data.mensagem);
+    if (targetJid.endsWith("@g.us") && parsedSlash) {
+      const chRes = await pool.query<{
+        id: string;
+        code: string;
+        name: string;
+        default_agent_id: string | null;
+        default_agent_name: string | null;
+        command_level: number | null;
+      }>(
+        `SELECT c.id, c.code, c.name, c.default_agent_id,
+                a.name AS default_agent_name,
+                c.command_level
+         FROM public.whatsapp_channels c
+         LEFT JOIN public.agents a ON a.id = c.default_agent_id
+         WHERE c.organization_id = $1
+           AND c.target_jid = $2
+           AND c.is_active = true
+           AND c.allow_inbound_commands = true
+         LIMIT 1`,
+        [org.id, targetJid],
+      );
+      const ch = chRes.rows[0];
+      if (ch) {
+        let replyText: string | null = null;
+        const remoteEnabled = await isRemoteWhatsAppCommandsEnabled(org.id);
+        if (!remoteEnabled) {
+          replyText = "Execução remota pelo WhatsApp está pausada (Kill-Switch ativo).";
+        } else {
+          replyText = await processarAtalhoGrupoWhatsApp({
+            organizationId: org.id,
+            channelId: ch.id,
+            channelCode: ch.code,
+            channelName: ch.name,
+            commandLevel: (ch.command_level ?? 1) as CommandLevel,
+            agentId: ch.default_agent_id,
+            agentName: ch.default_agent_name,
+            text: parsed.data.mensagem,
+          });
+        }
+
+        if (replyText) {
+          const replySent = await enviarMensagemWhatsApp({
+            organizationId: org.id,
+            to: targetJid,
+            text: replyText,
+            instanceId: conv.instance_id ?? undefined,
+          });
+          await pool.query(
+            `INSERT INTO public.whatsapp_messages (
+               organization_id, conversation_id, direction, sender_type, content, provider_msg_id
+             )
+             VALUES ($1, $2, 'outbound', 'ai', $3, $4)`,
+            [org.id, conv.id, replyText, replySent.ok ? (replySent.messageId ?? null) : null],
+          );
+          await pool.query(
+            `UPDATE public.whatsapp_conversations
+             SET last_message_at = now(),
+                 last_message_preview = $1,
+                 updated_at = now()
+             WHERE id = $2`,
+            [replyText.slice(0, 200), conv.id],
+          );
+        }
+      }
+    }
 
     revalidatePath(`/app/${parsed.data.orgSlug}/conversas`);
     return { ok: true, data: { messageId: msgRes.rows[0]?.id as string } };

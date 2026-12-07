@@ -9,12 +9,7 @@ export const CONTACT_CATEGORIES = [
   "outro",
 ] as const;
 
-export const CONTACT_BOT_MODES = [
-  "pessoal",
-  "avisar_dono",
-  "silencioso",
-  "comercial",
-] as const;
+export const CONTACT_BOT_MODES = ["pessoal", "avisar_dono", "silencioso", "comercial"] as const;
 
 export const OWNER_QUICK_STATUSES = [
   "automatico",
@@ -46,14 +41,84 @@ export const RELATIONSHIP_PRESETS: ReadonlyArray<{
   relationshipLabel: string;
   defaultBotMode: ContactBotMode;
 }> = [
-  { id: "mae", label: "Mãe", category: "familiar", relationshipLabel: "Mãe", defaultBotMode: "avisar_dono" },
-  { id: "esposa", label: "Esposa", category: "familiar", relationshipLabel: "Esposa", defaultBotMode: "avisar_dono" },
-  { id: "filho", label: "Filho(a)", category: "familiar", relationshipLabel: "Filho(a)", defaultBotMode: "avisar_dono" },
-  { id: "irmao", label: "Irmão(ã)", category: "familiar", relationshipLabel: "Irmão(ã)", defaultBotMode: "pessoal" },
-  { id: "pai", label: "Pai", category: "familiar", relationshipLabel: "Pai", defaultBotMode: "avisar_dono" },
-  { id: "colega", label: "Colega", category: "colega", relationshipLabel: "Colega", defaultBotMode: "pessoal" },
-  { id: "amigo", label: "Amigo(a)", category: "amigo", relationshipLabel: "Amigo(a)", defaultBotMode: "pessoal" },
+  {
+    id: "mae",
+    label: "Mãe",
+    category: "familiar",
+    relationshipLabel: "Mãe",
+    defaultBotMode: "avisar_dono",
+  },
+  {
+    id: "esposa",
+    label: "Esposa",
+    category: "familiar",
+    relationshipLabel: "Esposa",
+    defaultBotMode: "avisar_dono",
+  },
+  {
+    id: "filho",
+    label: "Filho(a)",
+    category: "familiar",
+    relationshipLabel: "Filho(a)",
+    defaultBotMode: "avisar_dono",
+  },
+  {
+    id: "irmao",
+    label: "Irmão(ã)",
+    category: "familiar",
+    relationshipLabel: "Irmão(ã)",
+    defaultBotMode: "pessoal",
+  },
+  {
+    id: "pai",
+    label: "Pai",
+    category: "familiar",
+    relationshipLabel: "Pai",
+    defaultBotMode: "avisar_dono",
+  },
+  {
+    id: "colega",
+    label: "Colega",
+    category: "colega",
+    relationshipLabel: "Colega",
+    defaultBotMode: "pessoal",
+  },
+  {
+    id: "amigo",
+    label: "Amigo(a)",
+    category: "amigo",
+    relationshipLabel: "Amigo(a)",
+    defaultBotMode: "pessoal",
+  },
 ];
+
+/**
+ * Infers a personal category from a free-text relationship label when `category` is `'outro'`.
+ */
+export function inferCategoryFromRelationshipLabel(
+  label?: string | null,
+): "familiar" | "colega" | "amigo" | null {
+  const hint = (label ?? "")
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLowerCase()
+    .trim();
+  if (!hint) return null;
+  if (
+    /\b(mae|mamae|mainha|pai|papai|esposa|esposo|marido|mulher|companheir[oa]|filho|filha|filhos|irmao|irma|irmaos|mano|mana|ti[oa]|prim[oa]|av[oó]|sogr[oa]|cunhad[oa]|sobrinh[oa]|famili[aa]?)\b/.test(
+      hint,
+    )
+  ) {
+    return "familiar";
+  }
+  if (/\b(colega|trabalho|equipe|facul|prof|parceir[oa]|socio|socia)\b/.test(hint)) {
+    return "colega";
+  }
+  if (/\b(amig[oa]|best|brother|parca)\b/.test(hint)) {
+    return "amigo";
+  }
+  return null;
+}
 
 export const CONTACT_BOT_MODE_LABELS: Record<ContactBotMode, string> = {
   pessoal: "Modo Pessoal (Caloroso)",
@@ -81,7 +146,11 @@ export const salvarContatoSchema = z.object({
   category: z.enum(CONTACT_CATEGORIES).default("outro"),
   relationshipLabel: z.string().trim().max(60).optional().or(z.literal("")),
   botMode: z.enum(CONTACT_BOT_MODES).default("pessoal"),
-  birthday: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().or(z.literal("")),
+  birthday: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .optional()
+    .or(z.literal("")),
   personalNotes: z.string().trim().max(600).optional().or(z.literal("")),
 });
 

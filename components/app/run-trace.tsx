@@ -79,6 +79,31 @@ const ROTULO_DA_ACAO: Record<string, { feito: string; tentativa: string; ensaio:
     tentativa: "tentou chamar um sistema de fora",
     ensaio: "teria chamado um sistema de fora",
   },
+  whatsapp_dono: {
+    feito: "avisou no WhatsApp do responsável",
+    tentativa: "tentou avisar no WhatsApp do responsável",
+    ensaio: "teria avisado no WhatsApp do responsável",
+  },
+  canal_whatsapp: {
+    feito: "enviou na janela dedicada do WhatsApp",
+    tentativa: "tentou enviar na janela dedicada do WhatsApp",
+    ensaio: "teria enviado na janela dedicada do WhatsApp",
+  },
+  tarefa_local: {
+    feito: "executou tarefa no computador (Mac)",
+    tentativa: "tentou executar tarefa no computador (Mac)",
+    ensaio: "teria executado tarefa no computador (Mac)",
+  },
+  comando_mac: {
+    feito: "executou comando ou diagnóstico no Mac",
+    tentativa: "tentou executar comando no Mac",
+    ensaio: "teria executado comando no Mac",
+  },
+  arquivo_sandbox: {
+    feito: "acessou ou editou arquivo na sandbox do Mac",
+    tentativa: "tentou acessar arquivo na sandbox do Mac",
+    ensaio: "teria acessado arquivo na sandbox do Mac",
+  },
 };
 
 /**

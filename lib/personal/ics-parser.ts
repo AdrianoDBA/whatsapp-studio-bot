@@ -1,3 +1,6 @@
+import dns from "node:dns";
+import net from "node:net";
+
 export type IcsDayEvent = {
   title: string;
   startTime: string | null; // "HH:MM" or null if all-day
@@ -8,15 +11,86 @@ export type IcsDayEvent = {
 const ICS_CACHE = new Map<string, { expiresAt: number; rawText: string }>();
 const ICS_CACHE_TTL_MS = 10 * 60 * 1000;
 const MAX_ICS_BYTES = 2 * 1024 * 1024;
+const MAX_REDIRECTS = 2;
+
+/**
+ * Checks whether an IPv4 or IPv6 literal belongs to loopback, private, link-local,
+ * CGNAT (`100.64.0.0/10`), multicast, or unspecified space.
+ */
+export function isPrivateOrLocalIp(rawIp: string): boolean {
+  const cleaned =
+    rawIp
+      .trim()
+      .replace(/^\[|\]$/g, "")
+      .split("%")[0]
+      ?.toLowerCase() ?? "";
+  if (!cleaned) return true;
+
+  if (net.isIPv4(cleaned)) {
+    const octets = cleaned.split(".").map(Number);
+    if (octets.length !== 4 || octets.some((o) => Number.isNaN(o))) return true;
+    const [a, b] = octets as [number, number, number, number];
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT 100.64.0.0/10
+    if (a === 169 && b === 254) return true; // Link-local / cloud metadata
+    if (a === 172 && b >= 16 && b <= 31) return true; // RFC1918
+    if (a === 192 && b === 168) return true; // RFC1918
+    if (a >= 224) return true; // Multicast / reserved
+    return false;
+  }
+
+  if (net.isIPv6(cleaned)) {
+    if (cleaned === "::" || cleaned === "::1") return true;
+    if (cleaned.startsWith("::ffff:")) {
+      const mapped = cleaned.slice("::ffff:".length);
+      if (net.isIPv4(mapped)) {
+        return isPrivateOrLocalIp(mapped);
+      }
+      const hexPair = mapped.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
+      if (hexPair?.[1] && hexPair[2]) {
+        const hi = Number.parseInt(hexPair[1], 16);
+        const lo = Number.parseInt(hexPair[2], 16);
+        const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+        return isPrivateOrLocalIp(ipv4);
+      }
+      return true;
+    }
+    const firstHextet = Number.parseInt(cleaned.split(":")[0] || "0", 16);
+    if (Number.isNaN(firstHextet)) return true;
+    // fc00::/7 (ULA) and fe80::/10 (link-local) and ff00::/8 (multicast)
+    if ((firstHextet & 0xfe00) === 0xfc00) return true;
+    if ((firstHextet & 0xffc0) === 0xfe80) return true;
+    if ((firstHextet & 0xff00) === 0xff00) return true;
+    return false;
+  }
+
+  return false;
+}
 
 function isPrivateOrLocalHostname(hostname: string): boolean {
-  const h = hostname.toLowerCase();
-  if (h === "localhost" || h.endsWith(".local") || h.endsWith(".internal")) return true;
-  if (/^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h)) return true;
-  if (/^169\.254\./.test(h) || h === "0.0.0.0" || h === "::1") return true;
-  const m172 = h.match(/^172\.(\d+)\./);
-  if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) return true;
+  const h = hostname
+    .trim()
+    .replace(/^\[|\]$/g, "")
+    .toLowerCase();
+  if (!h || h === "localhost" || h.endsWith(".local") || h.endsWith(".internal")) return true;
+  if (net.isIP(h) !== 0) {
+    return isPrivateOrLocalIp(h);
+  }
   return false;
+}
+
+async function resolvesOnlyToPublicIps(hostname: string): Promise<boolean> {
+  const cleanHost = hostname.trim().replace(/^\[|\]$/g, "");
+  if (net.isIP(cleanHost) !== 0) {
+    return !isPrivateOrLocalIp(cleanHost);
+  }
+  try {
+    const records = await dns.promises.lookup(cleanHost, { all: true });
+    if (!records || records.length === 0) return false;
+    return records.every((rec) => !isPrivateOrLocalIp(rec.address));
+  } catch {
+    return false;
+  }
 }
 
 export function validatePublicHttpsUrl(rawUrl: string): URL | null {
@@ -28,6 +102,28 @@ export function validatePublicHttpsUrl(rawUrl: string): URL | null {
   } catch {
     return null;
   }
+}
+
+export function validateIcsCalendarUrl(
+  rawUrl: string,
+): { ok: true; url: URL } | { ok: false; error: string } {
+  const parsed = validatePublicHttpsUrl(rawUrl);
+  if (!parsed) {
+    return {
+      ok: false,
+      error:
+        "O link do calendário (.ics) precisa começar com https:// e apontar para um endereço público válido.",
+    };
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host === "contacts.google.com") {
+    return {
+      ok: false,
+      error:
+        "Esse link é do Google Contatos, não do Google Agenda. Use o 'Endereço secreto no formato iCal (.ics)' em Configurações da Agenda.",
+    };
+  }
+  return { ok: true, url: parsed };
 }
 
 function formatDateInTimezone(date: Date, timezone: string): { dateIso: string; timeHm: string } {
@@ -68,7 +164,9 @@ function parseIcsDateValue(
 
   const [, y, mo, d, h, mi, s, isUtc] = dtMatch;
   if (isUtc === "Z") {
-    const utcDate = new Date(Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), Number(s)));
+    const utcDate = new Date(
+      Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), Number(s)),
+    );
     const converted = formatDateInTimezone(utcDate, timezone);
     return { dateIso: converted.dateIso, timeHm: converted.timeHm, allDay: false };
   }
@@ -96,7 +194,10 @@ export function parseIcsEventsForDate(
   for (const rawBlock of eventBlocks) {
     const endIdx = rawBlock.search(/END:VEVENT/i);
     const block = endIdx >= 0 ? rawBlock.slice(0, endIdx) : rawBlock;
-    const lines = block.split("\n").map((l) => l.trim()).filter(Boolean);
+    const lines = block
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean);
 
     let summary = "";
     let dtStartRaw = "";
@@ -149,24 +250,49 @@ export async function fetchTodayIcsEvents(params: {
   timezone: string;
 }): Promise<IcsDayEvent[]> {
   if (!params.url?.trim()) return [];
-  const validUrl = validatePublicHttpsUrl(params.url);
-  if (!validUrl) return [];
+  const check = validateIcsCalendarUrl(params.url);
+  if (!check.ok) return [];
 
-  const cacheKey = validUrl.toString();
+  const cacheKey = check.url.toString();
   const cached = ICS_CACHE.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
-    return parseIcsEventsForDate(cached.rawText, params.targetDateIso, params.timezone);
+    return cached.rawText
+      ? parseIcsEventsForDate(cached.rawText, params.targetDateIso, params.timezone)
+      : [];
   }
 
   try {
-    const res = await fetch(cacheKey, {
-      signal: AbortSignal.timeout(5000),
-      headers: { Accept: "text/calendar,text/plain" },
-    });
-    if (!res.ok) return [];
+    let currentUrl = check.url;
+    let res: Response | null = null;
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+      if (!(await resolvesOnlyToPublicIps(currentUrl.hostname))) {
+        return [];
+      }
+      const attemptRes = await fetch(currentUrl.toString(), {
+        redirect: "manual",
+        signal: AbortSignal.timeout(5000),
+        headers: { Accept: "text/calendar,text/plain" },
+      });
+      if (attemptRes.status >= 300 && attemptRes.status < 400) {
+        const location = attemptRes.headers.get("location");
+        if (!location || hop === MAX_REDIRECTS) return [];
+        const nextUrlRaw = new URL(location, currentUrl).toString();
+        const nextCheck = validateIcsCalendarUrl(nextUrlRaw);
+        if (!nextCheck.ok) return [];
+        currentUrl = nextCheck.url;
+        continue;
+      }
+      res = attemptRes;
+      break;
+    }
+    if (!res?.ok) return [];
     const buf = await res.arrayBuffer();
     if (buf.byteLength > MAX_ICS_BYTES) return [];
     const text = new TextDecoder("utf-8").decode(buf);
+    if (!/BEGIN:VCALENDAR/i.test(text)) {
+      ICS_CACHE.set(cacheKey, { expiresAt: Date.now() + ICS_CACHE_TTL_MS, rawText: "" });
+      return [];
+    }
     ICS_CACHE.set(cacheKey, { expiresAt: Date.now() + ICS_CACHE_TTL_MS, rawText: text });
     return parseIcsEventsForDate(text, params.targetDateIso, params.timezone);
   } catch {

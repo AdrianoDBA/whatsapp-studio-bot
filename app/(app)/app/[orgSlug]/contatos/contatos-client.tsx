@@ -43,6 +43,7 @@ import {
   CONTACT_CATEGORY_LABELS,
   type ContactBotMode,
   type ContactCategory,
+  inferCategoryFromRelationshipLabel,
   OWNER_QUICK_STATUSES,
   type OwnerQuickStatus,
   QUICK_STATUS_LABELS,
@@ -100,7 +101,9 @@ export function ContatosClient({
 
   // Filters
   const [searchQuery, setSearchQuery] = useState("");
-  const [categoryFilter, setCategoryFilter] = useState<ContactCategory | "all" | "silenciosos">("all");
+  const [categoryFilter, setCategoryFilter] = useState<ContactCategory | "all" | "silenciosos">(
+    "all",
+  );
 
   // Modal Create/Edit contact
   const [modalOpen, setModalOpen] = useState(false);
@@ -118,11 +121,16 @@ export function ContatosClient({
     const q = searchQuery.trim().toLowerCase();
     return contacts.filter((c) => {
       if (categoryFilter === "silenciosos" && c.bot_mode !== "silencioso") return false;
-      if (categoryFilter !== "all" && categoryFilter !== "silenciosos" && c.category !== categoryFilter) {
+      if (
+        categoryFilter !== "all" &&
+        categoryFilter !== "silenciosos" &&
+        c.category !== categoryFilter
+      ) {
         return false;
       }
       if (q) {
-        const hay = `${c.name} ${c.nickname ?? ""} ${c.phone} ${c.relationship_label ?? ""} ${c.personal_notes ?? ""}`.toLowerCase();
+        const hay =
+          `${c.name} ${c.nickname ?? ""} ${c.phone} ${c.relationship_label ?? ""} ${c.personal_notes ?? ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -298,7 +306,8 @@ export function ContatosClient({
         <div className="space-y-1">
           <h1 className="font-semibold text-2xl tracking-tight">Contatos &amp; Modo Pessoal</h1>
           <p className="text-muted-foreground text-sm">
-            Identifique familiares e amigos para a secretária conversar com carinho, informar sua rotina com privacidade e puxar papo sobre o clima real do dia.
+            Identifique familiares e amigos para a secretária conversar com carinho, informar sua
+            rotina com privacidade e puxar papo sobre o clima real do dia.
           </p>
         </div>
 
@@ -343,7 +352,8 @@ export function ContatosClient({
           <div>
             <CardTitle className="text-base">Minha Rotina &amp; Clima do Dia</CardTitle>
             <CardDescription className="text-xs">
-              Familiares veem tipo/horário do seu compromisso (sem expor clientes). Amigos veem apenas se você está livre ou ocupado.
+              Familiares veem tipo/horário do seu compromisso (sem expor clientes). Amigos veem
+              apenas se você está livre ou ocupado.
             </CardDescription>
           </div>
           {weather && (
@@ -384,7 +394,7 @@ export function ContatosClient({
                 value={ownerDisplayName}
                 disabled={!canManageSettings || isPending}
                 onChange={(e) => setOwnerDisplayName(e.target.value)}
-                placeholder="Ex: Adriano"
+                placeholder="Ex: Carlos"
               />
             </div>
             <div className="space-y-1">
@@ -393,7 +403,7 @@ export function ContatosClient({
                 value={cityName}
                 disabled={!canManageSettings || isPending}
                 onChange={(e) => setCityName(e.target.value)}
-                placeholder="Ex: Uberlândia, MG"
+                placeholder="Ex: São Paulo, SP"
               />
             </div>
             <div className="space-y-1">
@@ -498,7 +508,8 @@ export function ContatosClient({
               <ContactIcon className="h-9 w-9 text-muted-foreground/40 mx-auto" />
               <p className="font-medium text-sm">Nenhum contato neste filtro</p>
               <p className="text-xs text-muted-foreground max-w-md mx-auto">
-                Cadastre seus familiares e amigos, importe seu arquivo <code>.vcf</code> do iPhone/Android/Mac ou sincronize direto do WhatsApp.
+                Cadastre seus familiares e amigos, importe seu arquivo <code>.vcf</code> do
+                iPhone/Android/Mac ou sincronize direto do WhatsApp.
               </p>
             </div>
           ) : (
@@ -514,7 +525,10 @@ export function ContatosClient({
                           {c.name}
                           {c.nickname ? ` (${c.nickname})` : ""}
                         </span>
-                        <Badge variant="outline" className={`text-[10px] ${CATEGORY_BADGE_STYLE[cat] ?? ""}`}>
+                        <Badge
+                          variant="outline"
+                          className={`text-[10px] ${CATEGORY_BADGE_STYLE[cat] ?? ""}`}
+                        >
                           {cat === "familiar" && <HeartIcon className="h-2.5 w-2.5 mr-1" />}
                           {CONTACT_CATEGORY_LABELS[cat] ?? cat}
                           {c.relationship_label ? ` · ${c.relationship_label}` : ""}
@@ -535,7 +549,9 @@ export function ContatosClient({
                       <select
                         value={mode}
                         disabled={isPending}
-                        onChange={(e) => handleInlineModeChange(c, e.target.value as ContactBotMode)}
+                        onChange={(e) =>
+                          handleInlineModeChange(c, e.target.value as ContactBotMode)
+                        }
                         className="h-8 rounded-md border border-input bg-background px-2 text-xs"
                       >
                         {CONTACT_BOT_MODES.map((m) => (
@@ -590,7 +606,8 @@ export function ContatosClient({
                 {RELATIONSHIP_PRESETS.map((preset) => {
                   const selected =
                     formCategory === preset.category &&
-                    formRelationship.trim().toLowerCase() === preset.relationshipLabel.toLowerCase();
+                    formRelationship.trim().toLowerCase() ===
+                      preset.relationshipLabel.toLowerCase();
                   return (
                     <Button
                       key={preset.id}
@@ -600,7 +617,7 @@ export function ContatosClient({
                       onClick={() => {
                         setFormCategory(preset.category);
                         setFormRelationship(preset.relationshipLabel);
-                        if (!editingId) {
+                        if (!editingId || formBotMode === "comercial") {
                           setFormBotMode(preset.defaultBotMode);
                         }
                       }}
@@ -655,12 +672,13 @@ export function ContatosClient({
                   onChange={(e) => {
                     const nextCat = e.target.value as ContactCategory;
                     setFormCategory(nextCat);
-                    if (!editingId) {
-                      setFormBotMode(
-                        nextCat === "familiar" || nextCat === "colega" || nextCat === "amigo"
-                          ? "pessoal"
-                          : "comercial",
-                      );
+                    if (
+                      (nextCat === "familiar" || nextCat === "colega" || nextCat === "amigo") &&
+                      (!editingId || formBotMode === "comercial")
+                    ) {
+                      setFormBotMode("pessoal");
+                    } else if (!editingId) {
+                      setFormBotMode("comercial");
                     }
                   }}
                   className="flex h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
@@ -676,7 +694,17 @@ export function ContatosClient({
                 <Label className="text-xs">Parentesco / Relação (opcional)</Label>
                 <Input
                   value={formRelationship}
-                  onChange={(e) => setFormRelationship(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setFormRelationship(val);
+                    const inferred = inferCategoryFromRelationshipLabel(val);
+                    if (inferred) {
+                      if (formCategory === "outro") setFormCategory(inferred);
+                      if (!editingId || formBotMode === "comercial") {
+                        setFormBotMode("pessoal");
+                      }
+                    }
+                  }}
                   placeholder="Ex: Esposa, Irmão, Amigo"
                 />
               </div>

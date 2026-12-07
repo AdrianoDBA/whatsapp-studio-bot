@@ -42,10 +42,18 @@
  * ⚠️ FALA COM O BANCO (grava o passo). Não importe de componente `"use client"`.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { executarReceitaLocal } from "@/lib/computer/executor";
+import {
+  type CommandLevel,
+  executarComandoMac as executarComandoMacNoHost,
+  gerenciarArquivoSandbox as gerenciarArquivoSandboxNoHost,
+  type Level2DiagnosticKind,
+} from "@/lib/computer/mac-commands";
 import { ResendAdapter } from "@/lib/email/adapters/resend";
 import { ResultadoDaAutomacao } from "@/lib/email/templates/resultado-da-automacao";
 import { logError } from "@/lib/logger";
 import { resolveEmailSender } from "@/lib/secrets";
+import { enviarParaCanalWhatsApp, type WhatsAppChannelPriority } from "@/lib/whatsapp/channels";
 import { notificarDonoWhatsApp } from "@/lib/whatsapp/send";
 import type { Database } from "@/types/supabase";
 import { conferirEnderecoDeSaida, PRAZO_DA_ACAO_MS, TETO_DA_RESPOSTA_BYTES } from "./acoes-url";
@@ -101,14 +109,55 @@ export type PedidoDeWhatsAppDono = {
   mensagem: string;
 };
 
+export type PedidoDeCanalWhatsApp = {
+  canal: string;
+  mensagem: string;
+  prioridade?: WhatsAppChannelPriority;
+  agentId?: string;
+  agentName?: string;
+};
+
+export type PedidoDeTarefaLocal = {
+  receitaSlug: string;
+  parametros?: Record<string, string | number | boolean>;
+  enviarParaCanal?: string;
+  agentName?: string;
+};
+
+export type PedidoDeComandoMac = {
+  actionKind: "diagnostic" | "terminal_zsh" | "python_inline" | "open_app" | "docker_action";
+  diagnostic?: Level2DiagnosticKind;
+  diagnosticArg?: string;
+  command?: string;
+  workingDirAlias?: "workspace" | "project";
+};
+
+export type PedidoDeArquivoSandbox = {
+  action: "list" | "read" | "write";
+  area?: "workspace" | "downloads" | "documents" | "project";
+  relativePath?: string;
+  content?: string;
+};
+
 export type Acoes = {
   email(p: PedidoDeEmail): Promise<ResultadoDeAcao>;
   http(p: PedidoDeHttp): Promise<ResultadoDeAcao>;
   whatsappDono?(p: PedidoDeWhatsAppDono): Promise<ResultadoDeAcao>;
+  canalWhatsApp?(p: PedidoDeCanalWhatsApp): Promise<ResultadoDeAcao>;
+  tarefaLocal?(p: PedidoDeTarefaLocal): Promise<ResultadoDeAcao>;
+  comandoMac?(p: PedidoDeComandoMac): Promise<ResultadoDeAcao>;
+  arquivoSandbox?(p: PedidoDeArquivoSandbox): Promise<ResultadoDeAcao>;
 };
 
 export type PassoDeAcao = {
-  acao: "email" | "http" | "whatsapp_dono";
+  acao:
+    | "email"
+    | "http"
+    | "whatsapp_dono"
+    | "canal_whatsapp"
+    | "tarefa_local"
+    | "comando_mac"
+    | "arquivo_sandbox";
   entrada: Record<string, unknown>;
   simulado: boolean;
   erro: string | null;
@@ -129,6 +178,27 @@ type Dependencias = {
   enviarWhatsAppDono?: (
     p: PedidoDeWhatsAppDono,
   ) => Promise<{ ok: true; detalhe?: string } | { ok: false; error: string }>;
+  enviarCanalWhatsApp?: (
+    p: PedidoDeCanalWhatsApp,
+  ) => Promise<{ ok: true; detalhe?: string } | { ok: false; error: string }>;
+  executarTarefaLocal?: (
+    p: PedidoDeTarefaLocal,
+  ) => Promise<
+    | { ok: true; simulated?: boolean; oQueEuFaria?: Record<string, unknown>; detalhe: string }
+    | { ok: false; error: string }
+  >;
+  executarComandoMac?: (
+    p: PedidoDeComandoMac,
+  ) => Promise<
+    | { ok: true; simulated?: boolean; oQueEuFaria?: Record<string, unknown>; detalhe: string }
+    | { ok: false; error: string }
+  >;
+  gerenciarArquivoSandbox?: (
+    p: PedidoDeArquivoSandbox,
+  ) => Promise<
+    | { ok: true; simulated?: boolean; oQueEuFaria?: Record<string, unknown>; detalhe: string }
+    | { ok: false; error: string }
+  >;
   /** Injetável pra teste. */
   buscar?: typeof fetch;
 };
@@ -250,7 +320,7 @@ export function criarAcoes(dep: Dependencias): Acoes {
   const ensaio = dep.modo === "ensaio";
 
   async function comRastro(
-    acao: "email" | "http" | "whatsapp_dono",
+    acao: PassoDeAcao["acao"],
     entrada: Record<string, unknown>,
     fazer: () => Promise<ResultadoDeAcao>,
   ): Promise<ResultadoDeAcao> {
@@ -391,7 +461,150 @@ export function criarAcoes(dep: Dependencias): Acoes {
           };
         }
         const r = await dep.enviarWhatsAppDono(p);
-        return r.ok ? { ok: true, simulado: false, detalhe: r.detalhe } : { ok: false, erro: r.error };
+        return r.ok
+          ? { ok: true, simulado: false, detalhe: r.detalhe }
+          : { ok: false, erro: r.error };
+      });
+    },
+
+    async canalWhatsApp(p) {
+      const entrada = {
+        canal: p.canal,
+        prioridade: p.prioridade ?? "info",
+        mensagem: encurtar(p.mensagem, 160),
+      };
+      return comRastro("canal_whatsapp", entrada, async () => {
+        if (!p.canal.trim() || !p.mensagem.trim()) {
+          return { ok: false, erro: "Informe o canal/janela e a mensagem para enviar." };
+        }
+        if (ensaio) {
+          return {
+            ok: true,
+            simulado: true,
+            oQueEuFaria: { ...entrada, mensagemCompleta: p.mensagem },
+            detalhe: `eu teria enviado uma mensagem na janela "${p.canal}" do WhatsApp: "${encurtar(p.mensagem, 100)}".`,
+          };
+        }
+        if (!dep.enviarCanalWhatsApp) {
+          return {
+            ok: false,
+            erro: "Envio multi-janela no WhatsApp não está conectado nesta execução.",
+          };
+        }
+        const r = await dep.enviarCanalWhatsApp(p);
+        return r.ok
+          ? { ok: true, simulado: false, detalhe: r.detalhe }
+          : { ok: false, erro: r.error };
+      });
+    },
+
+    async tarefaLocal(p) {
+      const entrada = {
+        receitaSlug: p.receitaSlug,
+        enviarParaCanal: p.enviarParaCanal ?? null,
+        parametros: p.parametros ?? {},
+      };
+      return comRastro("tarefa_local", entrada, async () => {
+        if (!p.receitaSlug.trim()) {
+          return { ok: false, erro: "Informe o slug da receita para executar no Mac." };
+        }
+        if (!dep.executarTarefaLocal) {
+          if (ensaio) {
+            return {
+              ok: true,
+              simulado: true,
+              oQueEuFaria: entrada,
+              detalhe: `eu teria executado a tarefa "${p.receitaSlug}" no Mac.`,
+            };
+          }
+          return {
+            ok: false,
+            erro: "Executor de tarefas no computador não está conectado nesta execução.",
+          };
+        }
+        const r = await dep.executarTarefaLocal(p);
+        if (!r.ok) return { ok: false, erro: r.error };
+        if (r.simulated || ensaio) {
+          return {
+            ok: true,
+            simulado: true,
+            oQueEuFaria: r.oQueEuFaria ?? entrada,
+            detalhe: r.detalhe,
+          };
+        }
+        return { ok: true, simulado: false, detalhe: r.detalhe };
+      });
+    },
+
+    async comandoMac(p) {
+      const entrada = {
+        actionKind: p.actionKind,
+        diagnostic: p.diagnostic ?? null,
+        diagnosticArg: p.diagnosticArg ?? null,
+        command: p.command ? encurtar(p.command, 160) : null,
+        workingDirAlias: p.workingDirAlias ?? "workspace",
+      };
+      return comRastro("comando_mac", entrada, async () => {
+        if (!dep.executarComandoMac) {
+          if (ensaio) {
+            return {
+              ok: true,
+              simulado: true,
+              oQueEuFaria: entrada,
+              detalhe: `eu teria executado comando "${p.diagnostic ?? p.actionKind}" no Mac.`,
+            };
+          }
+          return {
+            ok: false,
+            erro: "Executor de comandos no Mac não está conectado nesta execução.",
+          };
+        }
+        const r = await dep.executarComandoMac(p);
+        if (!r.ok) return { ok: false, erro: r.error };
+        if (r.simulated || ensaio) {
+          return {
+            ok: true,
+            simulado: true,
+            oQueEuFaria: r.oQueEuFaria ?? entrada,
+            detalhe: r.detalhe,
+          };
+        }
+        return { ok: true, simulado: false, detalhe: r.detalhe };
+      });
+    },
+
+    async arquivoSandbox(p) {
+      const entrada = {
+        action: p.action,
+        area: p.area ?? "workspace",
+        relativePath: p.relativePath ?? "",
+      };
+      return comRastro("arquivo_sandbox", entrada, async () => {
+        if (!dep.gerenciarArquivoSandbox) {
+          if (ensaio) {
+            return {
+              ok: true,
+              simulado: true,
+              oQueEuFaria: entrada,
+              detalhe: `eu teria executado "${p.action}" na pasta "${entrada.area}".`,
+            };
+          }
+          return {
+            ok: false,
+            erro: "Gerenciador de arquivos no Mac não está conectado nesta execução.",
+          };
+        }
+        const r = await dep.gerenciarArquivoSandbox(p);
+        if (!r.ok) return { ok: false, erro: r.error };
+        if (r.simulated || ensaio) {
+          return {
+            ok: true,
+            simulado: true,
+            oQueEuFaria: r.oQueEuFaria ?? entrada,
+            detalhe: r.detalhe,
+          };
+        }
+        return { ok: true, simulado: false, detalhe: r.detalhe };
       });
     },
   };
@@ -431,6 +644,11 @@ export function criarAcoesDoMotor(p: {
   organizationId: string;
   supabase: SupabaseClient<Database>;
   registrar: (passo: PassoDeAcao) => Promise<void>;
+  agentId?: string;
+  allowLocalComputerTasks?: boolean;
+  localCommandLevel?: CommandLevel;
+  localChannelId?: string | null;
+  localTriggerSource?: "panel" | "cron" | "owner_whatsapp" | "agent_tool";
 }): Acoes {
   return criarAcoes({
     ...p,
@@ -470,6 +688,113 @@ export function criarAcoesDoMotor(p: {
       });
       if (!r.ok) return { ok: false, error: r.error };
       return { ok: true, detalhe: r.skipped ?? "WhatsApp do responsável notificado." };
+    },
+    enviarCanalWhatsApp: async (pedido) => {
+      const r = await enviarParaCanalWhatsApp({
+        organizationId: p.organizationId,
+        channelRef: pedido.canal,
+        message: pedido.mensagem,
+        priority: pedido.prioridade,
+        agentId: pedido.agentId ?? p.agentId,
+        agentName: pedido.agentName,
+      });
+      if (!r.ok) return { ok: false, error: r.error };
+      return {
+        ok: true,
+        detalhe: `Enviado na janela "${r.channelName}" (${r.channelCode}).`,
+      };
+    },
+    executarTarefaLocal: async (pedido) => {
+      const r = await executarReceitaLocal({
+        organizationId: p.organizationId,
+        recipeSlug: pedido.receitaSlug,
+        params: pedido.parametros,
+        triggeredBy: p.localTriggerSource ?? "agent_tool",
+        agentId: p.agentId ?? null,
+        agentName: pedido.agentName ?? null,
+        allowLocalComputerTasks: p.allowLocalComputerTasks === true,
+        mode: p.modo,
+        notifyChannelOverride: pedido.enviarParaCanal ?? null,
+      });
+      if (!r.ok) return { ok: false, error: r.error };
+      if (r.simulated) {
+        return {
+          ok: true,
+          simulated: true,
+          oQueEuFaria: r.oQueEuFaria,
+          detalhe: r.summary,
+        };
+      }
+      return {
+        ok: true,
+        simulated: false,
+        detalhe: r.stdout || `Receita "${r.recipeName}" executada com sucesso.`,
+      };
+    },
+    executarComandoMac: async (pedido) => {
+      const level: CommandLevel =
+        p.localCommandLevel ?? (p.allowLocalComputerTasks === true ? 2 : 1);
+      const r = await executarComandoMacNoHost({
+        organizationId: p.organizationId,
+        channelId: p.localChannelId ?? null,
+        agentId: p.agentId ?? null,
+        commandLevel: level,
+        mode: p.modo,
+        allowLocalComputerTasks: p.allowLocalComputerTasks === true,
+        actionKind: pedido.actionKind,
+        diagnostic: pedido.diagnostic,
+        diagnosticArg: pedido.diagnosticArg,
+        command: pedido.command,
+        workingDirAlias: pedido.workingDirAlias,
+      });
+      if (!r.ok) return { ok: false, error: r.error };
+      if (r.simulated) {
+        return {
+          ok: true,
+          simulated: true,
+          oQueEuFaria: r.oQueEuFaria,
+          detalhe: r.summary,
+        };
+      }
+      if (r.requiresApproval) {
+        return {
+          ok: true,
+          simulated: false,
+          detalhe: r.promptForUser,
+        };
+      }
+      return {
+        ok: true,
+        simulated: false,
+        detalhe: r.output,
+      };
+    },
+    gerenciarArquivoSandbox: async (pedido) => {
+      const level: CommandLevel =
+        p.localCommandLevel ?? (p.allowLocalComputerTasks === true ? 2 : 1);
+      const r = await gerenciarArquivoSandboxNoHost({
+        mode: p.modo,
+        action: pedido.action,
+        area: pedido.area,
+        relativePath: pedido.relativePath,
+        content: pedido.content,
+        allowLocalComputerTasks: p.allowLocalComputerTasks === true,
+        commandLevel: level,
+      });
+      if (!r.ok) return { ok: false, error: r.error };
+      if (r.simulated) {
+        return {
+          ok: true,
+          simulated: true,
+          oQueEuFaria: r.oQueEuFaria,
+          detalhe: r.summary,
+        };
+      }
+      return {
+        ok: true,
+        simulated: false,
+        detalhe: r.output,
+      };
     },
   });
 }

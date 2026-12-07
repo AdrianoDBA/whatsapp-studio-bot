@@ -1,5 +1,7 @@
+import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { getMachineId } from "@/lib/license/machine-id";
@@ -14,7 +16,11 @@ function createTestKeypair() {
 
 function signTestToken(payload: Record<string, unknown>, privateKeyPem: string): string {
   const payloadB64 = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
-  const sigBuf = crypto.sign(null, Buffer.from(payloadB64, "utf8"), crypto.createPrivateKey(privateKeyPem));
+  const sigBuf = crypto.sign(
+    null,
+    Buffer.from(payloadB64, "utf8"),
+    crypto.createPrivateKey(privateKeyPem),
+  );
   return `ATD1.${payloadB64}.${sigBuf.toString("base64url")}`;
 }
 
@@ -127,5 +133,111 @@ describe("Sistema de Licença Criptográfica Ed25519", () => {
   it("garante que .atendeai-license.json nunca vai pro GitHub (.gitignore)", () => {
     const gitignore = readFileSync(join(process.cwd(), ".gitignore"), "utf8");
     expect(gitignore).toContain(".atendeai-license.json");
+  });
+
+  it("gera, lista, inspeciona e ativa chaves via CLI de terminal (gerar-licenca.mjs + ativar-licenca.mjs)", () => {
+    const tmpRoot = mkdtempSync(join(os.tmpdir(), "atendeai-lic-cli-"));
+    try {
+      const vendorDir = join(tmpRoot, "vendor");
+      const targetDir = join(tmpRoot, "target");
+      mkdirSync(vendorDir, { recursive: true });
+      mkdirSync(targetDir, { recursive: true });
+
+      const { publicKey, privateKey } = createTestKeypair();
+      const privPath = join(vendorDir, "license-private.pem");
+      const pubPath = join(vendorDir, "license-public.pem");
+      writeFileSync(privPath, privateKey, { mode: 0o600 });
+      writeFileSync(pubPath, publicKey, { mode: 0o600 });
+
+      const env = { ...process.env, ATENDEAI_VENDOR_DIR: vendorDir };
+      const out = execFileSync(
+        "node",
+        [
+          join(process.cwd(), "scripts/gerar-licenca.mjs"),
+          "--maquina",
+          "ATD-AAAA-1111-BBBB",
+          "--cliente",
+          "Empresa Exemplo",
+          "--dias",
+          "30",
+          "--private-key",
+          privPath,
+          "--no-copy",
+        ],
+        { env, encoding: "utf8" },
+      );
+
+      const tokenMatch = out.match(/ATD1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/);
+      expect(tokenMatch?.[0]).toBeTruthy();
+      const token = tokenMatch?.[0] ?? "";
+
+      const listOut = execFileSync(
+        "node",
+        [join(process.cwd(), "scripts/gerar-licenca.mjs"), "--listar"],
+        { env, encoding: "utf8" },
+      );
+      expect(listOut).toContain("Empresa Exemplo");
+      expect(listOut).toContain("ATD-AAAA-1111-BBBB");
+
+      const inspectOut = execFileSync(
+        "node",
+        [
+          join(process.cwd(), "scripts/gerar-licenca.mjs"),
+          "--inspecionar",
+          token,
+          "--public-key",
+          pubPath,
+        ],
+        { env, encoding: "utf8" },
+      );
+      expect(inspectOut).toContain("Autêntica (Ed25519)");
+      expect(inspectOut).toContain("Empresa Exemplo");
+
+      // Wrong machine must fail activation and not write license file
+      let wrongFailed = false;
+      try {
+        execFileSync(
+          "node",
+          [
+            join(process.cwd(), "scripts/ativar-licenca.mjs"),
+            token,
+            "--target-dir",
+            targetDir,
+            "--public-key",
+            pubPath,
+            "--machine-id",
+            "ATD-9999-9999-9999",
+          ],
+          { encoding: "utf8", stdio: "pipe" },
+        );
+      } catch {
+        wrongFailed = true;
+      }
+      expect(wrongFailed).toBe(true);
+      expect(existsSync(join(targetDir, ".atendeai-license.json"))).toBe(false);
+
+      // Correct machine activates cleanly
+      const activateOut = execFileSync(
+        "node",
+        [
+          join(process.cwd(), "scripts/ativar-licenca.mjs"),
+          token,
+          "--target-dir",
+          targetDir,
+          "--public-key",
+          pubPath,
+          "--machine-id",
+          "ATD-AAAA-1111-BBBB",
+        ],
+        { encoding: "utf8" },
+      );
+      expect(activateOut).toContain("AtendeAI ativado com sucesso para Empresa Exemplo");
+      expect(existsSync(join(targetDir, ".atendeai-license.json"))).toBe(true);
+      const saved = JSON.parse(readFileSync(join(targetDir, ".atendeai-license.json"), "utf8"));
+      expect(saved.key).toBe(token);
+      expect(saved.licensee).toBe("Empresa Exemplo");
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 });
