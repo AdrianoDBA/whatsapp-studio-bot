@@ -18,8 +18,10 @@ import {
   devolverParaRecepcaoSchema,
   enviarMensagemManualSchema,
   resolverTransbordoSchema,
+  silenciarContatoParaSempreSchema,
   trocarAgenteConversaSchema,
 } from "./conversations-schema";
+import { cancelarDebounceWhatsApp } from "./debounce";
 import { enviarMensagemWhatsApp } from "./send";
 
 export async function alternarPausaContatoAction(
@@ -38,6 +40,9 @@ export async function alternarPausaContatoAction(
       .from("whatsapp_conversations")
       .update({
         bot_paused: parsed.data.botPaused,
+        bot_paused_until: null,
+        pause_reason: parsed.data.botPaused ? "manual" : null,
+        pause_detail: parsed.data.botPaused ? "Pausado manualmente na Inbox" : null,
         handoff_status: parsed.data.botPaused ? "in_progress" : "resolved",
         updated_at: new Date().toISOString(),
       })
@@ -75,6 +80,9 @@ export async function resolverTransbordoAction(
       .update({
         handoff_status: "resolved",
         bot_paused: !parsed.data.reativarBot,
+        ...(parsed.data.reativarBot
+          ? { bot_paused_until: null, pause_reason: null, pause_detail: null }
+          : { bot_paused_until: null, pause_reason: "handoff" }),
         updated_at: new Date().toISOString(),
       })
       .eq("id", parsed.data.conversationId)
@@ -140,16 +148,42 @@ export async function enviarMensagemManualAction(
 
     const shouldPauseBot = parsed.data.pausarBot === true;
 
+    let pausedUntilIso: string | null = null;
+    let pauseDetail: string | null = null;
+    if (shouldPauseBot) {
+      cancelarDebounceWhatsApp(`${org.id}:${conv.contact_phone}`);
+      let pauseMinutes = 120;
+      if (conv.instance_id) {
+        const instRes = await pool.query<{ human_takeover_pause_minutes: number | null }>(
+          `SELECT human_takeover_pause_minutes FROM public.whatsapp_instances WHERE id = $1 AND organization_id = $2 LIMIT 1`,
+          [conv.instance_id, org.id],
+        );
+        const rawMin = instRes.rows[0]?.human_takeover_pause_minutes;
+        if (typeof rawMin === "number" && Number.isFinite(rawMin)) {
+          pauseMinutes = Math.min(10080, Math.max(0, Math.trunc(rawMin)));
+        }
+      }
+      pausedUntilIso =
+        pauseMinutes > 0 ? new Date(Date.now() + pauseMinutes * 60_000).toISOString() : null;
+      pauseDetail =
+        pauseMinutes > 0
+          ? `Você respondeu pela Inbox (pausa de ${pauseMinutes} min)`
+          : "Você respondeu pela Inbox (pausa indefinida)";
+    }
+
     await pool.query(
       `UPDATE public.whatsapp_conversations
        SET last_message_at = now(),
            last_message_preview = $1,
            bot_paused = CASE WHEN $2 THEN true ELSE bot_paused END,
+           bot_paused_until = CASE WHEN $2 THEN $3 ELSE bot_paused_until END,
+           pause_reason = CASE WHEN $2 THEN 'human_takeover' ELSE pause_reason END,
+           pause_detail = CASE WHEN $2 THEN $4 ELSE pause_detail END,
            handoff_status = CASE WHEN $2 AND handoff_status = 'requested' THEN 'in_progress' ELSE handoff_status END,
            unread_count = 0,
            updated_at = now()
-       WHERE id = $3`,
-      [parsed.data.mensagem.slice(0, 200), shouldPauseBot, conv.id],
+       WHERE id = $5`,
+      [parsed.data.mensagem.slice(0, 200), shouldPauseBot, pausedUntilIso, pauseDetail, conv.id],
     );
 
     const targetJid = conv.contact_jid || "";
@@ -365,5 +399,70 @@ export async function devolverParaRecepcaoAction(
   } catch (err) {
     logError("whatsapp.devolverParaRecepcaoAction", err);
     return { ok: false, error: "Não foi possível devolver a conversa para a recepção." };
+  }
+}
+
+export async function silenciarContatoParaSempreAction(
+  input: z.infer<typeof silenciarContatoParaSempreSchema>,
+): Promise<ActionResult> {
+  try {
+    const parsed = silenciarContatoParaSempreSchema.safeParse(input);
+    if (!parsed.success) {
+      return { ok: false, error: parsed.error.issues[0]?.message ?? "Dados inválidos." };
+    }
+
+    const { org } = await requireOrgMember({ orgSlug: parsed.data.orgSlug });
+    const pool = systemPool();
+
+    const convRes = await pool.query<{
+      id: string;
+      contact_phone: string;
+      contact_name: string | null;
+    }>(
+      `SELECT id, contact_phone, contact_name
+       FROM public.whatsapp_conversations
+       WHERE id = $1 AND organization_id = $2
+       LIMIT 1`,
+      [parsed.data.conversationId, org.id],
+    );
+    const conv = convRes.rows[0];
+    if (!conv) {
+      return { ok: false, error: "Conversa não encontrada neste workspace." };
+    }
+
+    cancelarDebounceWhatsApp(`${org.id}:${conv.contact_phone}`);
+
+    await pool.query(
+      `UPDATE public.whatsapp_conversations
+       SET bot_paused = true,
+           bot_paused_until = NULL,
+           pause_reason = 'bot_loop',
+           pause_detail = 'Silenciado permanentemente na Inbox',
+           updated_at = now()
+       WHERE id = $1 AND organization_id = $2`,
+      [conv.id, org.id],
+    );
+
+    const cleanDigits = conv.contact_phone.replace(/\D/g, "");
+    if (cleanDigits.length >= 8) {
+      const displayName = conv.contact_name?.trim() || cleanDigits;
+      await pool.query(
+        `INSERT INTO public.contacts (
+           organization_id, phone, name, category, bot_mode, source
+         )
+         VALUES ($1, $2, $3, 'outro', 'silencioso', 'manual')
+         ON CONFLICT (organization_id, phone) DO UPDATE SET
+           bot_mode = 'silencioso',
+           updated_at = now()`,
+        [org.id, cleanDigits, displayName],
+      );
+    }
+
+    revalidatePath(`/app/${parsed.data.orgSlug}/conversas`);
+    revalidatePath(`/app/${parsed.data.orgSlug}/contatos`);
+    return { ok: true };
+  } catch (err) {
+    logError("whatsapp.silenciarContatoParaSempreAction", err);
+    return { ok: false, error: "Não foi possível silenciar este contato agora." };
   }
 }

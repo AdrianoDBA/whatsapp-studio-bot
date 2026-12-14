@@ -13,9 +13,11 @@ import {
   SaveIcon,
   SearchIcon,
   SendIcon,
+  ShieldAlertIcon,
   Undo2Icon,
   UserCheckIcon,
   UserIcon,
+  VolumeXIcon,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -37,6 +39,7 @@ import {
   devolverParaRecepcaoAction,
   enviarMensagemManualAction,
   resolverTransbordoAction,
+  silenciarContatoParaSempreAction,
   trocarAgenteConversaAction,
 } from "@/lib/whatsapp/conversations-actions";
 import { LEAD_STAGES, type LeadStage } from "@/lib/whatsapp/conversations-schema";
@@ -89,6 +92,58 @@ function escapeCsvCell(value: string | null | undefined): string {
   return `"${s}"`;
 }
 
+function getPauseBadgeInfo(conv: Conversation): {
+  label: string;
+  badgeClass: string;
+  bannerClass: string;
+  titleText: string;
+  description: string;
+} {
+  if (conv.pause_reason === "bot_loop") {
+    return {
+      label: "Bot/Loop bloqueado",
+      badgeClass: "border-rose-500/50 text-rose-600 dark:text-rose-400 bg-rose-500/10",
+      bannerClass: "border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300",
+      titleText: "Bot/Loop bloqueado automaticamente:",
+      description:
+        conv.pause_detail ||
+        "O sistema detectou outro robô ou repetição e silenciou esta conversa para evitar loop.",
+    };
+  }
+
+  if (conv.pause_reason === "human_takeover") {
+    const untilMs = conv.bot_paused_until ? Date.parse(conv.bot_paused_until) : 0;
+    const isFuture = Number.isFinite(untilMs) && untilMs > Date.now();
+    const hhmm = isFuture
+      ? new Date(untilMs).toLocaleTimeString("pt-BR", {
+          hour: "2-digit",
+          minute: "2-digit",
+        })
+      : null;
+
+    return {
+      label: hhmm ? `Você assumiu (volta ${hhmm})` : "Você assumiu",
+      badgeClass: "border-sky-500/50 text-sky-600 dark:text-sky-400 bg-sky-500/10",
+      bannerClass: "border-sky-500/35 bg-sky-500/10 text-sky-700 dark:text-sky-300",
+      titleText: hhmm
+        ? `Você assumiu o atendimento (retorna às ${hhmm}):`
+        : "Você assumiu o atendimento:",
+      description:
+        conv.pause_detail ||
+        "Enquanto você conversa pelo celular ou painel, a IA permanece em pausa automática.",
+    };
+  }
+
+  return {
+    label: "Pausado",
+    badgeClass: "border-amber-500/40 text-amber-500",
+    bannerClass: "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300",
+    titleText: "IA pausada neste contato:",
+    description:
+      conv.pause_detail || "A secretária não responderá novas mensagens até você reativar.",
+  };
+}
+
 type AgentOption = {
   id: string;
   name: string;
@@ -133,7 +188,7 @@ export function ConversasClient({
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [liveOk, setLiveOk] = useState(true);
   const [replyText, setReplyText] = useState("");
-  const [pauseOnManualReply, setPauseOnManualReply] = useState(false);
+  const [pauseOnManualReply, setPauseOnManualReply] = useState(true);
   const [leadNotesDraft, setLeadNotesDraft] = useState("");
   const [isPending, startTransition] = useTransition();
 
@@ -248,6 +303,9 @@ export function ConversasClient({
             ? {
                 ...c,
                 bot_paused: nextPaused,
+                bot_paused_until: null,
+                pause_reason: nextPaused ? "manual" : null,
+                pause_detail: nextPaused ? "Pausado manualmente na Inbox" : null,
                 handoff_status: nextPaused ? "in_progress" : "resolved",
               }
             : c,
@@ -258,6 +316,58 @@ export function ConversasClient({
           ? "Bot pausado para este contato. Você pode responder manualmente."
           : "Bot reativado para este contato.",
       );
+      router.refresh();
+    });
+  }
+
+  function handleSilenceForever(conv: Conversation) {
+    startTransition(async () => {
+      const res = await silenciarContatoParaSempreAction({
+        orgSlug,
+        conversationId: conv.id,
+      });
+      if (!res.ok) {
+        toast.error(res.error || "Não foi possível silenciar este contato.");
+        return;
+      }
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === conv.id
+            ? {
+                ...c,
+                bot_paused: true,
+                bot_paused_until: null,
+                pause_reason: "bot_loop",
+                pause_detail: "Silenciado permanentemente na Inbox",
+              }
+            : c,
+        ),
+      );
+      const last8 = conv.contact_phone.replace(/\D/g, "").slice(-8);
+      setContacts((prev) => {
+        const exists = prev.some((ct) => (ct.phone_last8 || ct.phone.slice(-8)) === last8);
+        if (exists) {
+          return prev.map((ct) =>
+            (ct.phone_last8 || ct.phone.slice(-8)) === last8
+              ? { ...ct, bot_mode: "silencioso" }
+              : ct,
+          );
+        }
+        return [
+          ...prev,
+          {
+            id: `local-${Date.now()}`,
+            phone: conv.contact_phone,
+            phone_last8: last8 || null,
+            name: conv.contact_name || conv.contact_phone,
+            nickname: null,
+            category: "outro",
+            relationship_label: null,
+            bot_mode: "silencioso",
+          },
+        ];
+      });
+      toast.success("Contato marcado como Silencioso permanentemente.");
       router.refresh();
     });
   }
@@ -275,7 +385,16 @@ export function ConversasClient({
       }
       setConversations((prev) =>
         prev.map((c) =>
-          c.id === conv.id ? { ...c, handoff_status: "resolved", bot_paused: !reativarBot } : c,
+          c.id === conv.id
+            ? {
+                ...c,
+                handoff_status: "resolved",
+                bot_paused: !reativarBot,
+                ...(reativarBot
+                  ? { bot_paused_until: null, pause_reason: null, pause_detail: null }
+                  : { bot_paused_until: null, pause_reason: "handoff" }),
+              }
+            : c,
         ),
       );
       toast.success("Transbordo marcado como resolvido!");
@@ -473,6 +592,10 @@ export function ConversasClient({
             ? {
                 ...c,
                 bot_paused: pauseOnManualReply ? true : c.bot_paused,
+                pause_reason: pauseOnManualReply ? "human_takeover" : c.pause_reason,
+                pause_detail: pauseOnManualReply
+                  ? "Você respondeu manualmente pela Inbox"
+                  : c.pause_detail,
                 last_message_preview: textToSend,
                 last_message_at: new Date().toISOString(),
               }
@@ -669,9 +792,10 @@ export function ConversasClient({
                         {conv.bot_paused && (
                           <Badge
                             variant="outline"
-                            className="border-amber-500/40 text-amber-500 text-[10px]"
+                            title={conv.pause_detail ?? undefined}
+                            className={`text-[10px] ${getPauseBadgeInfo(conv).badgeClass}`}
                           >
-                            Pausado
+                            {getPauseBadgeInfo(conv).label}
                           </Badge>
                         )}
                       </div>
@@ -716,6 +840,24 @@ export function ConversasClient({
                         >
                           <CheckCircle2Icon className="h-3.5 w-3.5" />
                           Concluir &amp; Devolver à IA
+                        </Button>
+                      )}
+                      {findContactForPhone(activeConversation.contact_phone)?.bot_mode !==
+                        "silencioso" && (
+                        <Button
+                          size="sm"
+                          variant={
+                            activeConversation.pause_reason === "bot_loop"
+                              ? "destructive"
+                              : "outline"
+                          }
+                          disabled={isPending}
+                          onClick={() => handleSilenceForever(activeConversation)}
+                          title="Salvar contato no modo Silencioso permanente (ideal para bots externos)"
+                          className="h-8 text-xs gap-1.5"
+                        >
+                          <VolumeXIcon className="h-3.5 w-3.5" />
+                          Silenciar sempre
                         </Button>
                       )}
                       <Button
@@ -865,24 +1007,51 @@ export function ConversasClient({
                   </div>
                 </CardHeader>
 
-                {activeConversation.bot_paused && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-700 dark:text-amber-300">
-                    <span>
-                      <strong>IA pausada neste contato:</strong> a secretária não responderá novas
-                      mensagens até você reativar.
-                    </span>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={isPending}
-                      onClick={() => handleTogglePause(activeConversation)}
-                      className="h-7 text-xs border-amber-500/40 bg-background"
-                    >
-                      <PlayCircleIcon className="h-3.5 w-3.5 mr-1" />
-                      Reativar IA agora
-                    </Button>
-                  </div>
-                )}
+                {activeConversation.bot_paused &&
+                  (() => {
+                    const pauseInfo = getPauseBadgeInfo(activeConversation);
+                    const isAlreadySilent =
+                      findContactForPhone(activeConversation.contact_phone)?.bot_mode ===
+                      "silencioso";
+                    return (
+                      <div
+                        className={`flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs ${pauseInfo.bannerClass}`}
+                      >
+                        <span className="flex items-center gap-1.5">
+                          {activeConversation.pause_reason === "bot_loop" && (
+                            <ShieldAlertIcon className="h-3.5 w-3.5 shrink-0" />
+                          )}
+                          <span>
+                            <strong>{pauseInfo.titleText}</strong> {pauseInfo.description}
+                          </span>
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          {activeConversation.pause_reason === "bot_loop" && !isAlreadySilent && (
+                            <Button
+                              size="sm"
+                              variant="destructive"
+                              disabled={isPending}
+                              onClick={() => handleSilenceForever(activeConversation)}
+                              className="h-7 text-xs gap-1"
+                            >
+                              <VolumeXIcon className="h-3 w-3" />
+                              Silenciar sempre
+                            </Button>
+                          )}
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={isPending}
+                            onClick={() => handleTogglePause(activeConversation)}
+                            className="h-7 text-xs border-current/30 bg-background"
+                          >
+                            <PlayCircleIcon className="h-3.5 w-3.5 mr-1" />
+                            Reativar IA agora
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                 <CardContent className="flex-1 p-4 space-y-3 max-h-[420px] overflow-y-auto bg-muted/5">
                   {activeMessages.length === 0 ? (
@@ -975,7 +1144,8 @@ export function ConversasClient({
                       onChange={(e) => setPauseOnManualReply(e.target.checked)}
                       className="h-3.5 w-3.5 accent-primary"
                     />
-                    Pausar a Secretária IA automaticamente neste contato ao enviar
+                    Pausar a Secretária IA temporariamente neste contato ao enviar (assume o
+                    atendimento)
                   </label>
                 </form>
               </>

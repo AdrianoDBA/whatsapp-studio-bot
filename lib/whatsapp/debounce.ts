@@ -1,7 +1,4 @@
-const pendingTimers = new Map<
-  string,
-  { timer: ReturnType<typeof setTimeout>; seq: number }
->();
+const pendingTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; seq: number }>();
 
 export function getWhatsAppDebounceMs(): number {
   const raw = Number(process.env.WHATSAPP_DEBOUNCE_MS ?? "3500");
@@ -38,6 +35,19 @@ export function agendarRespostaComDebounce(
   }, effectiveDelay);
 
   pendingTimers.set(key, { timer, seq: nextSeq });
+}
+
+/**
+ * Cancels any pending debounced AI reply for `key` (for example, when the
+ * workspace owner manually takes over the conversation on WhatsApp or when an
+ * automated bot/loop is detected).
+ */
+export function cancelarDebounceWhatsApp(key: string): boolean {
+  const existing = pendingTimers.get(key);
+  if (!existing) return false;
+  clearTimeout(existing.timer);
+  pendingTimers.delete(key);
+  return true;
 }
 
 export function clearWhatsAppDebounceForTests(): void {

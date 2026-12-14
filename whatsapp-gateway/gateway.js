@@ -866,13 +866,8 @@ async function handleIncomingMessage(session, sock, profileId, msg, type) {
     `[GATEWAY MSG CHECK] perfil: ${profileId} | isGroup: ${isGroup} | fromMe: ${isFromMe} | isSelf: ${isSelfChat} | remote: ${remoteJid} | tel: ${resolvedPhone || "N/A"} | text: "${text.slice(0, 40)}"`,
   );
 
-  // Se for mensagem enviada manualmente pelo dono para outros contatos individuais normais, não responde.
-  // Em grupos, só encaminha para o Next.js checar se o grupo está explicitamente autorizado (allow_inbound_commands).
-  if (!isGroup && isFromMe && !isSelfChat) {
-    return;
-  }
-
-  // Anti-loop apenas para eco fromMe do próprio bot (com TTL de 60s)
+  // Anti-loop primeiro: eco fromMe de resposta recente do próprio bot (TTL 60s)
+  // nunca deve ser tratado como interação manual humana ou auto-conversa.
   if (isFromMe && hasRecentBotText(text)) {
     if (isGroup) {
       console.log(
@@ -881,6 +876,10 @@ async function handleIncomingMessage(session, sock, profileId, msg, type) {
     }
     return;
   }
+
+  // Mensagem enviada manualmente pelo dono no celular / WhatsApp Web para um contato individual:
+  // encaminha ao Next.js com human_takeover=true para registrar na Inbox e pausar o bot na conversa.
+  const isHumanTakeover = !isGroup && isFromMe && !isSelfChat;
 
   processedMsgIds.add(msgId);
   if (processedMsgIds.size > 2000) {
@@ -892,8 +891,10 @@ async function handleIncomingMessage(session, sock, profileId, msg, type) {
     ? remoteJid.split("@")[0]?.split(":")[0]?.replace(/\D/g, "") || ""
     : "";
   const cachedContactName = resolvedPhone ? session.contacts.get(resolvedPhone)?.name : "";
-  const pushName = msg.pushName || cachedContactName || (isSelfChat ? "Você" : "Cliente");
-  if (msg.pushName && remoteJid.includes("@s.whatsapp.net")) {
+  const pushName = isHumanTakeover
+    ? cachedContactName || "Cliente"
+    : msg.pushName || cachedContactName || (isSelfChat ? "Você" : "Cliente");
+  if (msg.pushName && remoteJid.includes("@s.whatsapp.net") && !isFromMe) {
     mergeSessionContacts(session, [{ id: remoteJid, notify: msg.pushName }]);
   }
   if (!checkGatewayLicense()) {
@@ -909,6 +910,10 @@ async function handleIncomingMessage(session, sock, profileId, msg, type) {
   if (isGroup) {
     console.log(
       `[GATEWAY GROUP INCOMING] Perfil: ${profileId} | Grupo: ${remoteJid} ("${groupInfo.subject || "?"}", ${groupInfo.participantsCount ?? "?"} part.) | fromMe: ${isFromMe} | Texto: "${text}"`,
+    );
+  } else if (isHumanTakeover) {
+    console.log(
+      `[GATEWAY HUMAN TAKEOVER] Perfil: ${profileId} | Para: ${remoteJid} | tel: ${resolvedPhone || "N/A"} | Texto: "${text.slice(0, 60)}"`,
     );
   } else {
     console.log(
@@ -926,11 +931,12 @@ async function handleIncomingMessage(session, sock, profileId, msg, type) {
       type: isAudio ? "audio" : isImage ? "image" : "text",
       text: text,
       message: { body: text },
-      media: mediaPayload,
+      media: isHumanTakeover ? null : mediaPayload,
       id: msgId,
       source: "baileys_gateway",
       is_self_chat: isSelfChat,
       is_group: isGroup,
+      human_takeover: isHumanTakeover,
       group_subject: groupInfo.subject || undefined,
       group_participants_count:
         typeof groupInfo.participantsCount === "number" ? groupInfo.participantsCount : undefined,

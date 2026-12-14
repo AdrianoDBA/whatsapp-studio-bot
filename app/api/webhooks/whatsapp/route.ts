@@ -17,13 +17,23 @@ import {
   loadPersonalReplyContext,
   resolveContactByPhone,
 } from "@/lib/personal/personal-context";
-import { agendarRespostaComDebounce, getWhatsAppDebounceMs } from "@/lib/whatsapp/debounce";
+import {
+  detectAutomatedBotSignature,
+  detectConversationLoop,
+  parseSilentAiDirective,
+} from "@/lib/whatsapp/bot-guard";
+import {
+  agendarRespostaComDebounce,
+  cancelarDebounceWhatsApp,
+  getWhatsAppDebounceMs,
+} from "@/lib/whatsapp/debounce";
 import { timingSafeStringEqual, verifyHmacSignature } from "@/lib/whatsapp/hmac";
 import {
   baixarMidiaMetaCloud,
   entenderMidiaWhatsApp,
   type WhatsAppIncomingMedia,
 } from "@/lib/whatsapp/media";
+import { processarComandoDonoSelfChat } from "@/lib/whatsapp/owner-chat-commands";
 import {
   formatAgentSignature,
   formatHistoryForMultiAgent,
@@ -54,6 +64,67 @@ function phonesMatchForOwner(a: string, b: string): boolean {
   return da === db || da.slice(-10) === db.slice(-10);
 }
 
+function sanitizePauseMinutes(raw: number | null | undefined): number {
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return 120;
+  return Math.min(10080, Math.max(0, Math.trunc(raw)));
+}
+
+async function pausarPorBotLoop(
+  pool: ReturnType<typeof systemPool>,
+  params: {
+    organizationId: string;
+    conversationId: string;
+    contactName: string;
+    contactPhone: string;
+    debounceKey: string;
+    lastLoopAlertAt: string | null | undefined;
+  },
+  reason: string,
+): Promise<void> {
+  cancelarDebounceWhatsApp(params.debounceKey);
+
+  await pool.query(
+    `UPDATE public.whatsapp_conversations
+     SET bot_paused = true,
+         bot_paused_until = NULL,
+         pause_reason = 'bot_loop',
+         pause_detail = $1,
+         updated_at = now()
+     WHERE id = $2 AND organization_id = $3`,
+    [reason.slice(0, 240), params.conversationId, params.organizationId],
+  );
+
+  const lastAlertMs = params.lastLoopAlertAt ? Date.parse(params.lastLoopAlertAt) : 0;
+  const alertCooldownElapsed = !lastAlertMs || Date.now() - lastAlertMs >= 60 * 60_000;
+  if (!alertCooldownElapsed) return;
+
+  const alertClaim = await pool.query<{ id: string }>(
+    `UPDATE public.whatsapp_conversations
+     SET last_loop_alert_at = now()
+     WHERE id = $1
+       AND (last_loop_alert_at IS NULL OR last_loop_alert_at <= now() - interval '60 minutes')
+     RETURNING id`,
+    [params.conversationId],
+  );
+  if (alertClaim.rows.length === 0) return;
+
+  const label = params.contactName?.trim() || params.contactPhone;
+  await notificarDonoWhatsApp({
+    organizationId: params.organizationId,
+    kind: "handoff",
+    text: [
+      "🤖 *Bot externo / loop bloqueado automaticamente*",
+      "",
+      `Contato: *${label}* (+${params.contactPhone})`,
+      `Motivo: ${reason}`,
+      "",
+      "O bot ficou em silêncio e foi pausado nessa conversa para evitar vai-e-vem de respostas.",
+      `• Para reativar: envie \`/bot ${params.contactPhone}\` aqui no seu chat pessoal`,
+      `• Para silenciar sempre: envie \`/silenciar ${params.contactPhone}\` ou clique em *"Silenciar sempre"* na Inbox.`,
+    ].join("\n"),
+  }).catch((err) => logError("whatsapp.botLoopAlert", err));
+}
+
 type InstanceRouteRow = {
   id: string;
   session_key: string;
@@ -62,6 +133,7 @@ type InstanceRouteRow = {
   cloud_access_token: string | null;
   phone_number?: string | null;
   owner_notify_phone?: string | null;
+  human_takeover_pause_minutes?: number | null;
 };
 
 type AgentConfigShape = {
@@ -84,6 +156,7 @@ type WebhookIncomingBody = {
   is_self_chat?: unknown;
   is_group?: unknown;
   from_me?: unknown;
+  human_takeover?: unknown;
   phone_number_id?: unknown;
   phoneNumberId?: unknown;
   sender_participant?: unknown;
@@ -364,7 +437,8 @@ export async function POST(req: Request) {
                     wi.agent_id AS wi_agent_id, wi.bot_enabled AS wi_bot_enabled,
                     wi.cloud_access_token AS wi_cloud_access_token,
                     wi.phone_number AS wi_phone_number,
-                    wi.owner_notify_phone AS wi_owner_notify_phone
+                    wi.owner_notify_phone AS wi_owner_notify_phone,
+                    wi.human_takeover_pause_minutes AS wi_human_takeover_pause_minutes
              FROM public.whatsapp_instances wi
              JOIN public.organizations o ON o.id = wi.organization_id
              WHERE wi.cloud_phone_number_id = $1
@@ -382,6 +456,7 @@ export async function POST(req: Request) {
               cloud_access_token: row.wi_cloud_access_token,
               phone_number: row.wi_phone_number,
               owner_notify_phone: row.wi_owner_notify_phone,
+              human_takeover_pause_minutes: row.wi_human_takeover_pause_minutes,
             };
           }
         }
@@ -393,7 +468,8 @@ export async function POST(req: Request) {
                     wi.agent_id AS wi_agent_id, wi.bot_enabled AS wi_bot_enabled,
                     wi.cloud_access_token AS wi_cloud_access_token,
                     wi.phone_number AS wi_phone_number,
-                    wi.owner_notify_phone AS wi_owner_notify_phone
+                    wi.owner_notify_phone AS wi_owner_notify_phone,
+                    wi.human_takeover_pause_minutes AS wi_human_takeover_pause_minutes
              FROM public.whatsapp_instances wi
              JOIN public.organizations o ON o.id = wi.organization_id
              WHERE wi.session_key = $1
@@ -411,6 +487,7 @@ export async function POST(req: Request) {
               cloud_access_token: row.wi_cloud_access_token,
               phone_number: row.wi_phone_number,
               owner_notify_phone: row.wi_owner_notify_phone,
+              human_takeover_pause_minutes: row.wi_human_takeover_pause_minutes,
             };
           }
         }
@@ -442,7 +519,7 @@ export async function POST(req: Request) {
 
         if (!matchedInstance) {
           const instRes = await pool.query(
-            `SELECT id, session_key, agent_id, bot_enabled, cloud_access_token, phone_number, owner_notify_phone
+            `SELECT id, session_key, agent_id, bot_enabled, cloud_access_token, phone_number, owner_notify_phone, human_takeover_pause_minutes
              FROM public.whatsapp_instances
              WHERE organization_id = $1
              ORDER BY created_at ASC
@@ -450,6 +527,96 @@ export async function POST(req: Request) {
             [org.id],
           );
           matchedInstance = instRes.rows[0] as InstanceRouteRow | undefined;
+        }
+
+        // Human Takeover: when the workspace owner replies manually from their phone
+        // or WhatsApp Web to another individual contact, save the message in the Inbox,
+        // cancel any queued AI reply, and temporarily pause the bot in this chat.
+        const isHumanTakeover =
+          !isGroup && !isSelfChat && (isFromMe || Boolean(body.human_takeover));
+        if (isHumanTakeover) {
+          const takeoverKey = `${org.id}:${contactPhone}`;
+          cancelarDebounceWhatsApp(takeoverKey);
+
+          const pauseMinutes = sanitizePauseMinutes(matchedInstance?.human_takeover_pause_minutes);
+          const pausedUntilIso =
+            pauseMinutes > 0 ? new Date(Date.now() + pauseMinutes * 60_000).toISOString() : null;
+          const pauseDetail =
+            pauseMinutes > 0
+              ? `Você assumiu manualmente pelo WhatsApp (pausa de ${pauseMinutes} min)`
+              : "Você assumiu manualmente pelo WhatsApp (pausa indefinida)";
+          const manualText = rawText || "[Mensagem enviada manualmente]";
+
+          if (providerMsgId) {
+            const existingMsgRes = await pool.query<{ conversation_id: string }>(
+              `SELECT conversation_id FROM public.whatsapp_messages
+               WHERE organization_id = $1 AND provider_msg_id = $2
+               LIMIT 1`,
+              [org.id, providerMsgId],
+            );
+            if (existingMsgRes.rows[0]) {
+              await pool.query(
+                `UPDATE public.whatsapp_conversations
+                 SET bot_paused = true,
+                     bot_paused_until = $1,
+                     pause_reason = 'human_takeover',
+                     pause_detail = $2,
+                     updated_at = now()
+                 WHERE id = $3 AND organization_id = $4`,
+                [pausedUntilIso, pauseDetail, existingMsgRes.rows[0].conversation_id, org.id],
+              );
+              return;
+            }
+          }
+
+          const takeoverConvRes = await pool.query<{ id: string }>(
+            `INSERT INTO public.whatsapp_conversations (
+               organization_id, contact_phone, contact_jid, contact_name, instance_id,
+               bot_paused, bot_paused_until, pause_reason, pause_detail,
+               last_message_at, last_message_preview, unread_count
+             )
+             VALUES ($1, $2, $3, $4, $5, true, $6, 'human_takeover', $7, now(), $8, 0)
+             ON CONFLICT (organization_id, contact_phone) DO UPDATE SET
+               contact_jid = EXCLUDED.contact_jid,
+               contact_name = COALESCE(public.whatsapp_conversations.contact_name, NULLIF(EXCLUDED.contact_name, 'Cliente'), EXCLUDED.contact_name),
+               instance_id = COALESCE(EXCLUDED.instance_id, public.whatsapp_conversations.instance_id),
+               bot_paused = true,
+               bot_paused_until = EXCLUDED.bot_paused_until,
+               pause_reason = 'human_takeover',
+               pause_detail = EXCLUDED.pause_detail,
+               handoff_status = CASE WHEN public.whatsapp_conversations.handoff_status = 'requested' THEN 'in_progress' ELSE public.whatsapp_conversations.handoff_status END,
+               last_message_at = now(),
+               last_message_preview = EXCLUDED.last_message_preview,
+               unread_count = 0,
+               updated_at = now()
+             RETURNING id`,
+            [
+              org.id,
+              contactPhone,
+              from,
+              senderName,
+              matchedInstance?.id ?? null,
+              pausedUntilIso,
+              pauseDetail,
+              manualText.slice(0, 200),
+            ],
+          );
+
+          const takeoverConvId = takeoverConvRes.rows[0]?.id;
+          if (takeoverConvId) {
+            await pool.query(
+              `INSERT INTO public.whatsapp_messages (
+                 organization_id, conversation_id, direction, sender_type, content, provider_msg_id
+               )
+               VALUES ($1, $2, 'outbound', 'human', $3, $4)`,
+              [org.id, takeoverConvId, manualText, providerMsgId],
+            );
+          }
+
+          console.log(
+            `[webhook/whatsapp] Human Takeover: ${contactPhone} pausado (${pauseMinutes > 0 ? `${pauseMinutes} min` : "indefinido"}, org=${org.id}).`,
+          );
+          return;
         }
 
         const ownerPhones = [
@@ -626,7 +793,7 @@ export async function POST(req: Request) {
              last_message_preview = EXCLUDED.last_message_preview,
              unread_count = public.whatsapp_conversations.unread_count + 1,
              updated_at = now()
-           RETURNING id, bot_paused, handoff_status, active_agent_id, instance_id`,
+           RETURNING id, bot_paused, bot_paused_until, pause_reason, last_loop_alert_at, handoff_status, active_agent_id, instance_id`,
           [
             org.id,
             contactPhone,
@@ -640,18 +807,56 @@ export async function POST(req: Request) {
         const conversation = convRes.rows[0] as {
           id: string;
           bot_paused: boolean;
+          bot_paused_until: string | null;
+          pause_reason: string | null;
+          last_loop_alert_at: string | null;
           handoff_status: string;
           active_agent_id: string | null;
           instance_id: string | null;
         };
 
-        await pool.query(
+        const insertedInboundRes = await pool.query<{ id: string }>(
           `INSERT INTO public.whatsapp_messages (
              organization_id, conversation_id, direction, sender_type, content, provider_msg_id
            )
-           VALUES ($1, $2, 'inbound', 'contact', $3, $4)`,
+           VALUES ($1, $2, 'inbound', 'contact', $3, $4)
+           RETURNING id`,
           [org.id, conversation.id, cleanText, providerMsgId],
         );
+        const insertedInboundId = insertedInboundRes.rows[0]?.id ?? "";
+
+        // Self-chat silent owner control commands (/bot, /pausar, /silenciar, /pausados)
+        if (isSelfChat && isOwnerSender) {
+          const quickCmdReply = await processarComandoDonoSelfChat({
+            organizationId: org.id,
+            text: cleanText,
+          });
+          if (quickCmdReply !== null) {
+            const cmdSent = await enviarMensagemWhatsApp({
+              organizationId: org.id,
+              to: from,
+              text: quickCmdReply,
+              instanceId: matchedInstance?.id,
+              sessionKey: activeSessionKey,
+            });
+            if (cmdSent.ok) {
+              await pool.query(
+                `INSERT INTO public.whatsapp_messages (
+                   organization_id, conversation_id, direction, sender_type, content, provider_msg_id, agent_name
+                 )
+                 VALUES ($1, $2, 'outbound', 'ai', $3, $4, 'Controle Rápido')`,
+                [org.id, conversation.id, quickCmdReply, cmdSent.messageId ?? null],
+              );
+              await pool.query(
+                `UPDATE public.whatsapp_conversations
+                 SET last_message_at = now(), last_message_preview = $1, unread_count = 0, updated_at = now()
+                 WHERE id = $2`,
+                [quickCmdReply.slice(0, 200), conversation.id],
+              );
+            }
+            return;
+          }
+        }
 
         // 4. Verifica licença deste computador + travas de pausa + modo silencioso de contato pessoal
         const license = getLicenseStatus();
@@ -670,10 +875,33 @@ export async function POST(req: Request) {
         }
 
         if (conversation.bot_paused) {
-          console.log(
-            `[webhook/whatsapp] Bot pausado para o contato ${contactPhone} (org=${org.id}). Mensagem salva na Inbox.`,
-          );
-          return;
+          const pauseExpired =
+            Boolean(conversation.bot_paused_until) &&
+            new Date(conversation.bot_paused_until as string).getTime() <= Date.now();
+
+          if (pauseExpired) {
+            await pool.query(
+              `UPDATE public.whatsapp_conversations
+               SET bot_paused = false,
+                   bot_paused_until = NULL,
+                   pause_reason = NULL,
+                   pause_detail = NULL,
+                   updated_at = now()
+               WHERE id = $1`,
+              [conversation.id],
+            );
+            conversation.bot_paused = false;
+            conversation.bot_paused_until = null;
+            conversation.pause_reason = null;
+            console.log(
+              `[webhook/whatsapp] Pausa temporária expirada: bot reativado automaticamente para ${contactPhone} (org=${org.id}).`,
+            );
+          } else {
+            console.log(
+              `[webhook/whatsapp] Bot pausado (${conversation.pause_reason || "manual"}) para o contato ${contactPhone} (org=${org.id}). Mensagem salva na Inbox.`,
+            );
+            return;
+          }
         }
 
         const matchedContact = isGroup
@@ -684,6 +912,53 @@ export async function POST(req: Request) {
             `[webhook/whatsapp] Contato ${matchedContact.name} (${matchedContact.category}) em modo silencioso. Salvo na Inbox.`,
           );
           return;
+        }
+
+        const debounceKey = `${org.id}:${contactPhone}`;
+
+        // Layers 1 & 2 Anti-Bot / Anti-Loop guard for non-owner individual chats
+        if (!isGroup && !isOwnerSender && !isSelfChat) {
+          let guardVerdict = detectAutomatedBotSignature(cleanText);
+          if (!guardVerdict.blocked) {
+            const recentRes = await pool.query<{
+              direction: string;
+              sender_type: string;
+              content: string;
+              created_at: string;
+            }>(
+              `SELECT direction, sender_type, content, created_at::text
+               FROM public.whatsapp_messages
+               WHERE conversation_id = $1
+                 AND ($2 = '' OR id::text <> $2)
+                 AND created_at > now() - interval '10 minutes'
+               ORDER BY created_at DESC
+               LIMIT 20`,
+              [conversation.id, insertedInboundId],
+            );
+            guardVerdict = detectConversationLoop({
+              currentText: cleanText,
+              recentMessages: recentRes.rows,
+            });
+          }
+
+          if (guardVerdict.blocked) {
+            console.warn(
+              `[webhook/whatsapp] BotGuard (${guardVerdict.kind}) acionado para ${contactPhone}: ${guardVerdict.reason}`,
+            );
+            await pausarPorBotLoop(
+              pool,
+              {
+                organizationId: org.id,
+                conversationId: conversation.id,
+                contactName: matchedContact?.name || senderName,
+                contactPhone,
+                debounceKey,
+                lastLoopAlertAt: conversation.last_loop_alert_at,
+              },
+              guardVerdict.reason,
+            );
+            return;
+          }
         }
 
         if (!runAsUserId) {
@@ -807,7 +1082,6 @@ export async function POST(req: Request) {
           sessionKey: activeSessionKey,
         });
 
-        const debounceKey = `${org.id}:${contactPhone}`;
         agendarRespostaComDebounce(debounceKey, getWhatsAppDebounceMs(), async () => {
           const innerPool = systemPool();
           try {
@@ -825,7 +1099,7 @@ export async function POST(req: Request) {
                     [org.id],
                   ),
               innerPool.query(
-                `SELECT bot_paused, active_agent_id, active_agent_assigned_at, handoff_summary, lead_notes, instance_id
+                `SELECT bot_paused, bot_paused_until, last_loop_alert_at, active_agent_id, active_agent_assigned_at, handoff_summary, lead_notes, instance_id
                  FROM public.whatsapp_conversations WHERE id = $1 LIMIT 1`,
                 [conversation.id],
               ),
@@ -843,6 +1117,8 @@ export async function POST(req: Request) {
             const currentConv = recheckConv.rows[0] as
               | {
                   bot_paused: boolean;
+                  bot_paused_until: string | null;
+                  last_loop_alert_at: string | null;
                   active_agent_id: string | null;
                   active_agent_assigned_at: string | null;
                   handoff_summary: string | null;
@@ -853,10 +1129,14 @@ export async function POST(req: Request) {
             const replySessionKey = currentInstance?.session_key || activeSessionKey;
             const replyInstanceId = currentInstance?.id || matchedInstance?.id;
 
-            if (
-              (currentInstance && currentInstance.bot_enabled === false) ||
-              currentConv?.bot_paused
-            ) {
+            const isStillPaused =
+              Boolean(currentConv?.bot_paused) &&
+              !(
+                currentConv?.bot_paused_until &&
+                new Date(currentConv.bot_paused_until).getTime() <= Date.now()
+              );
+
+            if ((currentInstance && currentInstance.bot_enabled === false) || isStillPaused) {
               console.log(
                 `[webhook/whatsapp] Debounce cancelado: bot desligado/pausado para ${contactPhone} (org=${org.id}).`,
               );
@@ -1326,6 +1606,38 @@ export async function POST(req: Request) {
                 }
               } finally {
                 await imp.sessao.close();
+              }
+            }
+
+            // Layer 3: AI chose explicit silence ([NAO_RESPONDER] / [NAO_RESPONDER:bot])
+            if (respostaTexto) {
+              const silentDirective = parseSilentAiDirective(respostaTexto);
+              if (silentDirective.silent) {
+                console.log(
+                  `[webhook/whatsapp] Silêncio inteligente (${silentDirective.isBot ? "bot_loop" : "silent"}) para ${contactPhone} (org=${org.id}).`,
+                );
+                await enviarPresencaWhatsApp({
+                  organizationId: org.id,
+                  to: from,
+                  state: "paused",
+                  sessionKey: replySessionKey,
+                });
+                if (silentDirective.isBot && !isGroup && !isOwnerSender && !isSelfChat) {
+                  await pausarPorBotLoop(
+                    innerPool,
+                    {
+                      organizationId: org.id,
+                      conversationId: conversation.id,
+                      contactName: matchedContact?.name || senderName,
+                      contactPhone,
+                      debounceKey,
+                      lastLoopAlertAt:
+                        currentConv?.last_loop_alert_at ?? conversation.last_loop_alert_at,
+                    },
+                    "Bot externo ou mensagem automática identificada pela IA",
+                  );
+                }
+                return;
               }
             }
 

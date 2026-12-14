@@ -29,3 +29,9 @@ export const salvarResetInatividadeSchema = z.object({
   instanceId: z.string().uuid(),
   inactivityResetHours: z.number().int().min(0).max(720),
 });
+
+export const salvarPausaTakeoverSchema = z.object({
+  orgSlug: z.string().min(1),
+  instanceId: z.string().uuid(),
+  humanTakeoverPauseMinutes: z.number().int().min(0).max(10080),
+});

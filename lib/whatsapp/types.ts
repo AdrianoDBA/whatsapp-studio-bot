@@ -23,6 +23,7 @@ export type WhatsAppInstance = {
   auto_reminders_enabled?: boolean;
   auto_followup_enabled?: boolean;
   inactivity_reset_hours?: number;
+  human_takeover_pause_minutes?: number;
   created_at: string;
   updated_at: string;
 };

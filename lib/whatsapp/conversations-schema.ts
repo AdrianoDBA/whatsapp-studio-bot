@@ -39,3 +39,8 @@ export const devolverParaRecepcaoSchema = z.object({
   orgSlug: z.string().min(1),
   conversationId: z.string().uuid(),
 });
+
+export const silenciarContatoParaSempreSchema = z.object({
+  orgSlug: z.string().min(1),
+  conversationId: z.string().uuid(),
+});

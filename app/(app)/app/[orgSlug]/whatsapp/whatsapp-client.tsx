@@ -590,6 +590,7 @@ export function WhatsAppClient({
                       instanceId={inst.id}
                       legacyAgentId={inst.agent_id}
                       inactivityResetHours={inst.inactivity_reset_hours ?? 12}
+                      humanTakeoverPauseMinutes={inst.human_takeover_pause_minutes ?? 120}
                       team={initialTeams.filter((t) => t.instanceId === inst.id)}
                       availableAgents={agents}
                       canManage={canManage}

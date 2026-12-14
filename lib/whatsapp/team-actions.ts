@@ -10,6 +10,7 @@ import { normalizeRoutingText } from "./routing";
 import {
   definirAgenteEntradaSchema,
   removerMembroEquipeSchema,
+  salvarPausaTakeoverSchema,
   salvarResetInatividadeSchema,
   vincularMembroEquipeSchema,
 } from "./team-schema";
@@ -267,5 +268,35 @@ export async function salvarResetInatividadeAction(
   } catch (err) {
     logError("whatsapp.salvarResetInatividadeAction", err);
     return { ok: false, error: "Não foi possível salvar o tempo de retorno para a recepção." };
+  }
+}
+
+export async function salvarPausaTakeoverAction(
+  input: z.infer<typeof salvarPausaTakeoverSchema>,
+): Promise<ActionResult> {
+  try {
+    const parsed = salvarPausaTakeoverSchema.safeParse(input);
+    if (!parsed.success) {
+      return { ok: false, error: parsed.error.issues[0]?.message ?? "Dados inválidos." };
+    }
+
+    const { org } = await requireOrgRole({
+      orgSlug: parsed.data.orgSlug,
+      roles: ["owner", "admin"],
+    });
+    const pool = systemPool();
+
+    await pool.query(
+      `UPDATE public.whatsapp_instances
+       SET human_takeover_pause_minutes = $1, updated_at = now()
+       WHERE id = $2 AND organization_id = $3`,
+      [parsed.data.humanTakeoverPauseMinutes, parsed.data.instanceId, org.id],
+    );
+
+    revalidatePath(`/app/${parsed.data.orgSlug}/whatsapp`);
+    return { ok: true };
+  } catch (err) {
+    logError("whatsapp.salvarPausaTakeoverAction", err);
+    return { ok: false, error: "Não foi possível salvar o tempo de pausa ao assumir no celular." };
   }
 }

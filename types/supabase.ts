@@ -1965,6 +1965,7 @@ export type Database = {
           active_agent_assigned_at: string | null;
           active_agent_id: string | null;
           bot_paused: boolean;
+          bot_paused_until: string | null;
           contact_jid: string;
           contact_name: string | null;
           contact_phone: string;
@@ -1976,11 +1977,14 @@ export type Database = {
           handoff_summary: string | null;
           id: string;
           instance_id: string | null;
+          last_loop_alert_at: string | null;
           last_message_at: string;
           last_message_preview: string | null;
           lead_notes: string | null;
           lead_stage: string;
           organization_id: string;
+          pause_detail: string | null;
+          pause_reason: string | null;
           unread_count: number;
           updated_at: string;
         };
@@ -1988,6 +1992,7 @@ export type Database = {
           active_agent_assigned_at?: string | null;
           active_agent_id?: string | null;
           bot_paused?: boolean;
+          bot_paused_until?: string | null;
           contact_jid: string;
           contact_name?: string | null;
           contact_phone: string;
@@ -1999,11 +2004,14 @@ export type Database = {
           handoff_summary?: string | null;
           id?: string;
           instance_id?: string | null;
+          last_loop_alert_at?: string | null;
           last_message_at?: string;
           last_message_preview?: string | null;
           lead_notes?: string | null;
           lead_stage?: string;
           organization_id: string;
+          pause_detail?: string | null;
+          pause_reason?: string | null;
           unread_count?: number;
           updated_at?: string;
         };
@@ -2011,6 +2019,7 @@ export type Database = {
           active_agent_assigned_at?: string | null;
           active_agent_id?: string | null;
           bot_paused?: boolean;
+          bot_paused_until?: string | null;
           contact_jid?: string;
           contact_name?: string | null;
           contact_phone?: string;
@@ -2022,11 +2031,14 @@ export type Database = {
           handoff_summary?: string | null;
           id?: string;
           instance_id?: string | null;
+          last_loop_alert_at?: string | null;
           last_message_at?: string;
           last_message_preview?: string | null;
           lead_notes?: string | null;
           lead_stage?: string;
           organization_id?: string;
+          pause_detail?: string | null;
+          pause_reason?: string | null;
           unread_count?: number;
           updated_at?: string;
         };
@@ -2132,6 +2144,7 @@ export type Database = {
           cloud_waba_id: string | null;
           connected_at: string | null;
           created_at: string;
+          human_takeover_pause_minutes: number;
           id: string;
           inactivity_reset_hours: number;
           instance_name: string | null;
@@ -2157,6 +2170,7 @@ export type Database = {
           cloud_waba_id?: string | null;
           connected_at?: string | null;
           created_at?: string;
+          human_takeover_pause_minutes?: number;
           id?: string;
           inactivity_reset_hours?: number;
           instance_name?: string | null;
@@ -2182,6 +2196,7 @@ export type Database = {
           cloud_waba_id?: string | null;
           connected_at?: string | null;
           created_at?: string;
+          human_takeover_pause_minutes?: number;
           id?: string;
           inactivity_reset_hours?: number;
           instance_name?: string | null;

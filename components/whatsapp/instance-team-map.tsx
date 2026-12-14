@@ -30,6 +30,7 @@ import { type InstanceTeamMember, parseKeywordsCsv } from "@/lib/whatsapp/routin
 import {
   definirAgenteEntradaAction,
   removerMembroEquipeAction,
+  salvarPausaTakeoverAction,
   salvarResetInatividadeAction,
   vincularMembroEquipeAction,
 } from "@/lib/whatsapp/team-actions";
@@ -47,6 +48,7 @@ type Props = {
   instanceId: string;
   legacyAgentId: string | null;
   inactivityResetHours: number;
+  humanTakeoverPauseMinutes: number;
   team: InstanceTeamMember[];
   availableAgents: TeamAgentOption[];
   canManage: boolean;
@@ -58,6 +60,15 @@ const RESET_OPTIONS = [
   { value: 12, label: "Após 12h sem resposta (Padrão)" },
   { value: 24, label: "Após 24h sem resposta" },
   { value: 48, label: "Após 48h sem resposta" },
+];
+
+const TAKEOVER_PAUSE_OPTIONS = [
+  { value: 30, label: "30 minutos" },
+  { value: 60, label: "1 hora" },
+  { value: 120, label: "2 horas (Padrão)" },
+  { value: 240, label: "4 horas" },
+  { value: 720, label: "12 horas" },
+  { value: 0, label: "Indefinida até religar" },
 ];
 
 const ROUTABLE_CATEGORIES = [
@@ -72,6 +83,7 @@ export function InstanceTeamMap({
   instanceId,
   legacyAgentId,
   inactivityResetHours,
+  humanTakeoverPauseMinutes,
   team,
   availableAgents,
   canManage,
@@ -86,6 +98,7 @@ export function InstanceTeamMap({
     .sort((a, b) => a.priority - b.priority);
 
   const [resetHours, setResetHours] = useState(inactivityResetHours);
+  const [takeoverMinutes, setTakeoverMinutes] = useState(humanTakeoverPauseMinutes);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingAgentId, setEditingAgentId] = useState<string>("");
   const [routingHint, setRoutingHint] = useState("");
@@ -150,6 +163,23 @@ export function InstanceTeamMap({
         return;
       }
       toast.success("Regra de retorno para a recepção atualizada!");
+      router.refresh();
+    });
+  }
+
+  function handleChangeTakeoverMinutes(nextMinutes: number) {
+    setTakeoverMinutes(nextMinutes);
+    startTransition(async () => {
+      const res = await salvarPausaTakeoverAction({
+        orgSlug,
+        instanceId,
+        humanTakeoverPauseMinutes: nextMinutes,
+      });
+      if (!res.ok) {
+        toast.error(res.error || "Erro ao salvar pausa ao assumir no celular.");
+        return;
+      }
+      toast.success("Tempo de pausa ao assumir conversa atualizado!");
       router.refresh();
     });
   }
@@ -223,8 +253,8 @@ export function InstanceTeamMap({
 
   return (
     <div className="space-y-3 rounded-lg border border-border/70 bg-muted/15 p-3">
-      {/* Entry Agent + Inactivity Reset */}
-      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+      {/* Entry Agent + Inactivity Reset + Takeover Pause */}
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
         <div className="space-y-1">
           <Label className="text-[11px] flex items-center gap-1.5 text-muted-foreground">
             <UserCheckIcon className="h-3.5 w-3.5 text-primary" />
@@ -257,6 +287,25 @@ export function InstanceTeamMap({
             className="flex h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs"
           >
             {RESET_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="space-y-1">
+          <Label className="text-[11px] flex items-center gap-1.5 text-muted-foreground">
+            <ClockIcon className="h-3.5 w-3.5 text-sky-500" />
+            Pausa ao assumir no celular
+          </Label>
+          <select
+            value={takeoverMinutes}
+            disabled={!canManage || isPending}
+            onChange={(e) => handleChangeTakeoverMinutes(Number(e.target.value))}
+            className="flex h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs"
+          >
+            {TAKEOVER_PAUSE_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
                 {opt.label}
               </option>
