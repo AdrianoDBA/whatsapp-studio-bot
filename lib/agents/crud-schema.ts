@@ -41,6 +41,7 @@ export const AGENT_PRESETS: readonly AgentPreset[] = [
       "consultar-registros",
       "transferir-agente",
       "solicitar-humano",
+      "enviar-mensagem-whatsapp",
     ],
     systemPrompt: [
       "Você é a secretária e recepcionista virtual da empresa.",

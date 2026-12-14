@@ -1156,6 +1156,9 @@ export async function POST(req: Request) {
                   contato_telefone: contactPhone,
                   contato_nome: matchedContact?.name || senderName,
                   contato_jid: from,
+                  ...(isOwnerSender
+                    ? { remetente_e_dono: true, conversa_proprio_dono: isSelfChat }
+                    : {}),
                   ...(authorizedGroupChannel
                     ? {
                         canal_grupo_autorizado: {

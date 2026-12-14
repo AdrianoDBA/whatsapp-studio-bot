@@ -22,6 +22,7 @@ import { consultarDisponibilidade } from "./consultar-disponibilidade";
 import { consultarRegistros } from "./consultar-registros";
 import { devolverRecepcao } from "./devolver-recepcao";
 import { enviarCanalWhatsapp } from "./enviar-canal-whatsapp";
+import { enviarMensagemWhatsapp } from "./enviar-mensagem-whatsapp";
 import { executarComandoMac } from "./executar-comando-mac";
 import { executarTarefaComputador } from "./executar-tarefa-computador";
 import { gerenciarArquivosSandbox } from "./gerenciar-arquivos-sandbox";
@@ -47,6 +48,7 @@ export const TOOL_REGISTRY: readonly RegisteredTool[] = [
   solicitarHumano,
   mandarEmail,
   enviarCanalWhatsapp,
+  enviarMensagemWhatsapp,
   executarTarefaComputador,
   listarCapacidadesMac,
   gerenciarArquivosSandbox,

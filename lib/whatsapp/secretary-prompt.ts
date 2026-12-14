@@ -22,25 +22,29 @@ export const TONE_OPTIONS: Array<{
     id: "acolhedor",
     label: "Acolhedor & Empático",
     icon: "🌸",
-    description: "Simpático, caloroso e atencioso. Ideal para estúdios fotográficos, eventos, clínicas e famílias.",
+    description:
+      "Simpático, caloroso e atencioso. Ideal para estúdios fotográficos, eventos, clínicas e famílias.",
   },
   {
     id: "profissional",
     label: "Profissional & Corporativo",
     icon: "💼",
-    description: "Polido, executivo e seguro. Ideal para advocacia, consultoria, contabilidade e B2B.",
+    description:
+      "Polido, executivo e seguro. Ideal para advocacia, consultoria, contabilidade e B2B.",
   },
   {
     id: "objetivo",
     label: "Rápido & Prático",
     icon: "⚡",
-    description: "Direto ao ponto, claro e ágil. Respostas concisas ideais para suporte rápido, orçamentos e delivery.",
+    description:
+      "Direto ao ponto, claro e ágil. Respostas concisas ideais para suporte rápido, orçamentos e delivery.",
   },
   {
     id: "descontraido",
     label: "Moderno & Descontraído",
     icon: "🎉",
-    description: "Jovem, leve e dinâmico. Uso sutil de emojis e tom próximo, sem perder a credibilidade.",
+    description:
+      "Jovem, leve e dinâmico. Uso sutil de emojis e tom próximo, sem perder a credibilidade.",
   },
 ];
 
@@ -65,7 +69,9 @@ export function buildSecretaryPrompt(
   const toneDesc = TONE_DESCRIPTIONS[toneId] || TONE_DESCRIPTIONS.acolhedor;
   const servicesText = (cfg.servicesText || "").trim();
   const businessHours = (cfg.businessHours || "Segunda a sexta das 08h às 18h").trim();
-  const paymentMethods = (cfg.paymentMethods || "Pix, cartão de crédito ou transferência bancária").trim();
+  const paymentMethods = (
+    cfg.paymentMethods || "Pix, cartão de crédito ou transferência bancária"
+  ).trim();
   const humanHandoff = (
     cfg.humanHandoff ||
     "Caso o cliente peça expressamente para falar com uma pessoa de verdade, tenha uma reclamação séria ou queira negociar condições especiais"
@@ -92,13 +98,13 @@ export function buildSecretaryPrompt(
       `REGRAS DE PREÇOS E SERVIÇOS:`,
       `- Apresente os pacotes e valores exatamente como descritos na tabela acima.`,
       `- Jamais invente preços, promoções ou pacotes que não estejam cadastrados.`,
-      `- Se o cliente perguntar sobre algo não listado, consulte a base de conhecimento oficial da empresa com a ferramenta \`buscar-na-base\` ou informe com transparência que irá checar com a equipe.`
+      `- Se o cliente perguntar sobre algo não listado, consulte a base de conhecimento oficial da empresa com a ferramenta \`buscar-na-base\` ou informe com transparência que irá checar com a equipe.`,
     );
   } else {
     sections.push(
       ``,
       `=== DIRETRIZES DE SERVIÇOS ===`,
-      `- Para qualquer dúvida sobre serviços, produtos ou preços, consulte sempre a ferramenta \`buscar-na-base\` para obter as informações oficiais cadastradas. Jamais invente valores não confirmados.`
+      `- Para qualquer dúvida sobre serviços, produtos ou preços, consulte sempre a ferramenta \`buscar-na-base\` para obter as informações oficiais cadastradas. Jamais invente valores não confirmados.`,
     );
   }
 
@@ -112,14 +118,11 @@ export function buildSecretaryPrompt(
     `5. Registros e Fichas: Sempre que coletar dados relevantes do cliente (orçamento pedido, problema técnico, ficha cadastral, pedido, cobrança ou lembrete importante), salve na central usando \`salvar-registro\`. Para relembrar histórico anterior, use \`consultar-registros\`.`,
     `6. Equipe de Agentes: Se houver \`equipe_agentes_disponiveis\` no contexto e o assunto exigir outro especialista da empresa, transfira com \`transferir-agente\` passando o \`agente_slug\` adequado.`,
     `7. Transbordo para Atendente Humano: ${humanHandoff}. Quando essa condição acontecer, avise cordialmente ao cliente que um membro da equipe entrará em contato em instantes e utilize a ferramenta \`solicitar-humano\` com o motivo da transferência.`,
+    `8. Avisos e Mensagens Diretas pelo Dono (\`enviar-mensagem-whatsapp\`): Quando o DONO da empresa (\`remetente_e_dono: true\` no contexto) pedir explicitamente para você avisar, responder ou mandar uma mensagem no WhatsApp para outro cliente/contato (ex.: "pode avisar fulano que a mercadoria foi entregue"), você DEVE chamar a ferramenta \`enviar-mensagem-whatsapp\` informando o nome/número em \`destinatario\` e uma mensagem clara e educada em \`mensagem\`. NUNCA use \`salvar-registro\` no lugar disso achando que notificou o cliente, e JAMAIS afirme que avisou ou enviou mensagem pelo WhatsApp se não tiver chamado \`enviar-mensagem-whatsapp\` com retorno \`enviado: true\`. Jamais envie mensagens para terceiros quando o pedido vier de um cliente comum (\`remetente_e_dono\` ausente).`,
   );
 
   if (additionalNotes) {
-    sections.push(
-      ``,
-      `=== REGRAS ESPECÍFICAS DESTA EMPRESA ===`,
-      additionalNotes
-    );
+    sections.push(``, `=== REGRAS ESPECÍFICAS DESTA EMPRESA ===`, additionalNotes);
   }
 
   return sections.join("\n");

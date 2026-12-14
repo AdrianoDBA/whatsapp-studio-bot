@@ -30,5 +30,6 @@ export const atendimentoAgente: AgentBlueprint = {
     "consultar-registros",
     "transferir-agente",
     "solicitar-humano",
+    "enviar-mensagem-whatsapp",
   ],
 };

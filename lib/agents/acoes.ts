@@ -54,7 +54,7 @@ import { ResultadoDaAutomacao } from "@/lib/email/templates/resultado-da-automac
 import { logError } from "@/lib/logger";
 import { resolveEmailSender } from "@/lib/secrets";
 import { enviarParaCanalWhatsApp, type WhatsAppChannelPriority } from "@/lib/whatsapp/channels";
-import { notificarDonoWhatsApp } from "@/lib/whatsapp/send";
+import { enviarMensagemParaContatoWhatsApp, notificarDonoWhatsApp } from "@/lib/whatsapp/send";
 import type { Database } from "@/types/supabase";
 import { conferirEnderecoDeSaida, PRAZO_DA_ACAO_MS, TETO_DA_RESPOSTA_BYTES } from "./acoes-url";
 
@@ -109,6 +109,13 @@ export type PedidoDeWhatsAppDono = {
   mensagem: string;
 };
 
+export type PedidoDeMensagemWhatsAppContato = {
+  destinatario: string;
+  mensagem: string;
+  agentId?: string;
+  agentName?: string;
+};
+
 export type PedidoDeCanalWhatsApp = {
   canal: string;
   mensagem: string;
@@ -143,6 +150,7 @@ export type Acoes = {
   email(p: PedidoDeEmail): Promise<ResultadoDeAcao>;
   http(p: PedidoDeHttp): Promise<ResultadoDeAcao>;
   whatsappDono?(p: PedidoDeWhatsAppDono): Promise<ResultadoDeAcao>;
+  mensagemWhatsAppContato?(p: PedidoDeMensagemWhatsAppContato): Promise<ResultadoDeAcao>;
   canalWhatsApp?(p: PedidoDeCanalWhatsApp): Promise<ResultadoDeAcao>;
   tarefaLocal?(p: PedidoDeTarefaLocal): Promise<ResultadoDeAcao>;
   comandoMac?(p: PedidoDeComandoMac): Promise<ResultadoDeAcao>;
@@ -154,6 +162,7 @@ export type PassoDeAcao = {
     | "email"
     | "http"
     | "whatsapp_dono"
+    | "mensagem_whatsapp_contato"
     | "canal_whatsapp"
     | "tarefa_local"
     | "comando_mac"
@@ -177,6 +186,9 @@ type Dependencias = {
   ) => Promise<{ ok: true; id: string } | { ok: false; error: string }>;
   enviarWhatsAppDono?: (
     p: PedidoDeWhatsAppDono,
+  ) => Promise<{ ok: true; detalhe?: string } | { ok: false; error: string }>;
+  enviarMensagemWhatsAppContato?: (
+    p: PedidoDeMensagemWhatsAppContato,
   ) => Promise<{ ok: true; detalhe?: string } | { ok: false; error: string }>;
   enviarCanalWhatsApp?: (
     p: PedidoDeCanalWhatsApp,
@@ -467,6 +479,55 @@ export function criarAcoes(dep: Dependencias): Acoes {
       });
     },
 
+    async mensagemWhatsAppContato(p) {
+      const destinatario = p.destinatario.trim();
+      const mensagem = p.mensagem.trim();
+      const entrada = {
+        destinatario: encurtar(destinatario, 80),
+        mensagem: encurtar(mensagem, 160),
+      };
+      return comRastro("mensagem_whatsapp_contato", entrada, async () => {
+        if (!destinatario || !mensagem) {
+          return {
+            ok: false,
+            erro: "Informe o destinatário (nome ou número com DDD) e a mensagem para enviar.",
+          };
+        }
+        if (/@g\.us$/i.test(destinatario) || /@broadcast$/i.test(destinatario)) {
+          return {
+            ok: false,
+            erro: "Para enviar em grupos ou canais do WhatsApp, use a ferramenta enviar-canal-whatsapp.",
+          };
+        }
+        if (ensaio) {
+          return {
+            ok: true,
+            simulado: true,
+            oQueEuFaria: {
+              ...entrada,
+              destinatarioCompleto: destinatario,
+              mensagemCompleta: mensagem,
+            },
+            detalhe: `eu teria enviado uma mensagem no WhatsApp para "${encurtar(destinatario, 60)}": "${encurtar(mensagem, 100)}".`,
+          };
+        }
+        if (!dep.enviarMensagemWhatsAppContato) {
+          return {
+            ok: false,
+            erro: "Envio direto de WhatsApp para contatos não está conectado nesta execução.",
+          };
+        }
+        const r = await dep.enviarMensagemWhatsAppContato({
+          ...p,
+          destinatario,
+          mensagem,
+        });
+        return r.ok
+          ? { ok: true, simulado: false, detalhe: r.detalhe }
+          : { ok: false, erro: r.error };
+      });
+    },
+
     async canalWhatsApp(p) {
       const entrada = {
         canal: p.canal,
@@ -688,6 +749,27 @@ export function criarAcoesDoMotor(p: {
       });
       if (!r.ok) return { ok: false, error: r.error };
       return { ok: true, detalhe: r.skipped ?? "WhatsApp do responsável notificado." };
+    },
+    enviarMensagemWhatsAppContato: async (pedido) => {
+      if (p.allowLocalComputerTasks !== true) {
+        return {
+          ok: false,
+          error:
+            "Bloqueado por segurança: apenas o dono do WhatsApp (em conversa própria, grupo autorizado ou painel autenticado) pode enviar mensagens para outros contatos.",
+        };
+      }
+      const r = await enviarMensagemParaContatoWhatsApp({
+        organizationId: p.organizationId,
+        destinatario: pedido.destinatario,
+        mensagem: pedido.mensagem,
+        agentId: pedido.agentId ?? p.agentId,
+        agentName: pedido.agentName,
+      });
+      if (!r.ok) return { ok: false, error: r.error };
+      return {
+        ok: true,
+        detalhe: `Mensagem enviada no WhatsApp para ${r.contactName} (${r.targetTo}).`,
+      };
     },
     enviarCanalWhatsApp: async (pedido) => {
       const r = await enviarParaCanalWhatsApp({
