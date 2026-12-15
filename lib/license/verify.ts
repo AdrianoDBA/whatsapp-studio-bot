@@ -27,8 +27,33 @@ export type LicenseCheckResult =
       reason: string;
     };
 
-export function getLicenseFilePath(): string {
-  return path.join(process.cwd(), ".atendeai-license.json");
+export function getLicenseFilePath(cwd: string = process.cwd()): string {
+  const envPath = process.env.ATENDEAI_LICENSE_FILE?.trim();
+  if (envPath) return path.resolve(/*turbopackIgnore: true*/ envPath);
+
+  const normalizedCwd = path.resolve(/*turbopackIgnore: true*/ cwd);
+  const standaloneSuffix = path.join(".next", "standalone");
+  if (normalizedCwd.endsWith(standaloneSuffix)) {
+    return path.resolve(
+      /*turbopackIgnore: true*/ normalizedCwd,
+      "..",
+      "..",
+      ".atendeai-license.json",
+    );
+  }
+
+  const direct = path.join(normalizedCwd, ".atendeai-license.json");
+  if (fs.existsSync(/*turbopackIgnore: true*/ direct)) return direct;
+
+  const parentTwo = path.resolve(
+    /*turbopackIgnore: true*/ normalizedCwd,
+    "..",
+    "..",
+    ".atendeai-license.json",
+  );
+  if (fs.existsSync(/*turbopackIgnore: true*/ parentTwo)) return parentTwo;
+
+  return direct;
 }
 
 /**
@@ -87,7 +112,10 @@ export function verifyLicenseKey(
   }
 
   const expectedMachine = options?.expectedMachineId ?? getMachineId();
-  if (parsed.machineId !== "*" && parsed.machineId.toUpperCase() !== expectedMachine.toUpperCase()) {
+  if (
+    parsed.machineId !== "*" &&
+    parsed.machineId.toUpperCase() !== expectedMachine.toUpperCase()
+  ) {
     return {
       ok: false,
       reason: `Esta chave pertence a outro computador (${parsed.machineId}). O código deste computador é ${expectedMachine}.`,
@@ -98,7 +126,10 @@ export function verifyLicenseKey(
     const expMs = Date.parse(parsed.expiresAt);
     const nowMs = (options?.now ?? new Date()).getTime();
     if (!Number.isFinite(expMs) || expMs < nowMs) {
-      return { ok: false, reason: "Esta licença expirou. Solicite uma renovação ao desenvolvedor." };
+      return {
+        ok: false,
+        reason: "Esta licença expirou. Solicite uma renovação ao desenvolvedor.",
+      };
     }
   }
 
@@ -125,7 +156,7 @@ export function getLicenseStatus(): LicenseCheckResult {
   }
 
   const filePath = getLicenseFilePath();
-  if (!fs.existsSync(filePath)) {
+  if (!fs.existsSync(/*turbopackIgnore: true*/ filePath)) {
     return {
       valid: false,
       machineId,
@@ -134,7 +165,9 @@ export function getLicenseStatus(): LicenseCheckResult {
   }
 
   try {
-    const raw = JSON.parse(fs.readFileSync(filePath, "utf8")) as { key?: string };
+    const raw = JSON.parse(fs.readFileSync(/*turbopackIgnore: true*/ filePath, "utf8")) as {
+      key?: string;
+    };
     const token = String(raw.key ?? "").trim();
     if (!token) {
       return { valid: false, machineId, reason: "Arquivo de licença vazio." };

@@ -133,7 +133,10 @@ function getGatewayMachineId() {
 }
 
 function checkGatewayLicense() {
-  const licPath = path.join(__dirname, "..", ".atendeai-license.json");
+  const envLicFile = (process.env.ATENDEAI_LICENSE_FILE || "").trim();
+  const licPath = envLicFile
+    ? path.resolve(envLicFile)
+    : path.join(__dirname, "..", ".atendeai-license.json");
   let token = (process.env.ATENDEAI_LICENSE_KEY || "").trim();
   if (!token && fs.existsSync(licPath)) {
     try {

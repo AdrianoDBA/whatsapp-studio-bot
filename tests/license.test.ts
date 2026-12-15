@@ -5,7 +5,7 @@ import os from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { getMachineId } from "@/lib/license/machine-id";
-import { verifyLicenseKey } from "@/lib/license/verify";
+import { getLicenseFilePath, verifyLicenseKey } from "@/lib/license/verify";
 
 function createTestKeypair() {
   return crypto.generateKeyPairSync("ed25519", {
@@ -133,6 +133,27 @@ describe("Sistema de Licença Criptográfica Ed25519", () => {
   it("garante que .atendeai-license.json nunca vai pro GitHub (.gitignore)", () => {
     const gitignore = readFileSync(join(process.cwd(), ".gitignore"), "utf8");
     expect(gitignore).toContain(".atendeai-license.json");
+  });
+
+  it("resolve .atendeai-license.json na raiz do projeto mesmo dentro de .next/standalone", () => {
+    const prevEnv = process.env.ATENDEAI_LICENSE_FILE;
+    delete process.env.ATENDEAI_LICENSE_FILE;
+    try {
+      expect(getLicenseFilePath("/tmp/app-exemplo/.next/standalone")).toBe(
+        "/tmp/app-exemplo/.atendeai-license.json",
+      );
+
+      process.env.ATENDEAI_LICENSE_FILE = "/tmp/custom-dir/lic.json";
+      expect(getLicenseFilePath("/tmp/app-exemplo/.next/standalone")).toBe(
+        "/tmp/custom-dir/lic.json",
+      );
+    } finally {
+      if (prevEnv === undefined) {
+        delete process.env.ATENDEAI_LICENSE_FILE;
+      } else {
+        process.env.ATENDEAI_LICENSE_FILE = prevEnv;
+      }
+    }
   });
 
   it("gera, lista, inspeciona e ativa chaves via CLI de terminal (gerar-licenca.mjs + ativar-licenca.mjs)", () => {

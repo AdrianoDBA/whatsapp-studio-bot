@@ -224,12 +224,13 @@ describe("Protecao Anti-Bot / Anti-Loop (3 camadas)", () => {
     expect(parseOwnerChatCommand("Oi, tudo bem?")).toBeNull();
   });
 
-  it("instrui o prompt da secretaria a usar [NAO_RESPONDER:bot] contra robos externos", () => {
+  it("instrui o prompt da secretaria a usar [NAO_RESPONDER:bot] contra robos externos e nunca silenciar o dono", () => {
     const prompt = buildSecretaryPrompt({
       assistantName: "Assistente",
       companyName: "Empresa Exemplo",
     });
     expect(prompt).toContain("[NAO_RESPONDER:bot]");
     expect(prompt).toContain("[NAO_RESPONDER]");
+    expect(prompt).toContain("NUNCA responda `[NAO_RESPONDER]`");
   });
 });

@@ -1613,31 +1613,38 @@ export async function POST(req: Request) {
             if (respostaTexto) {
               const silentDirective = parseSilentAiDirective(respostaTexto);
               if (silentDirective.silent) {
-                console.log(
-                  `[webhook/whatsapp] Silêncio inteligente (${silentDirective.isBot ? "bot_loop" : "silent"}) para ${contactPhone} (org=${org.id}).`,
-                );
-                await enviarPresencaWhatsApp({
-                  organizationId: org.id,
-                  to: from,
-                  state: "paused",
-                  sessionKey: replySessionKey,
-                });
-                if (silentDirective.isBot && !isGroup && !isOwnerSender && !isSelfChat) {
-                  await pausarPorBotLoop(
-                    innerPool,
-                    {
-                      organizationId: org.id,
-                      conversationId: conversation.id,
-                      contactName: matchedContact?.name || senderName,
-                      contactPhone,
-                      debounceKey,
-                      lastLoopAlertAt:
-                        currentConv?.last_loop_alert_at ?? conversation.last_loop_alert_at,
-                    },
-                    "Bot externo ou mensagem automática identificada pela IA",
+                if (isGroup || isOwnerSender || isSelfChat) {
+                  console.log(
+                    `[webhook/whatsapp] Ignorando [NAO_RESPONDER] em conversa do dono/grupo (${contactPhone}).`,
                   );
+                  respostaTexto = "Tudo certo por aqui! Se precisar de algo, é só chamar.";
+                } else {
+                  console.log(
+                    `[webhook/whatsapp] Silêncio inteligente (${silentDirective.isBot ? "bot_loop" : "silent"}) para ${contactPhone} (org=${org.id}).`,
+                  );
+                  await enviarPresencaWhatsApp({
+                    organizationId: org.id,
+                    to: from,
+                    state: "paused",
+                    sessionKey: replySessionKey,
+                  });
+                  if (silentDirective.isBot) {
+                    await pausarPorBotLoop(
+                      innerPool,
+                      {
+                        organizationId: org.id,
+                        conversationId: conversation.id,
+                        contactName: matchedContact?.name || senderName,
+                        contactPhone,
+                        debounceKey,
+                        lastLoopAlertAt:
+                          currentConv?.last_loop_alert_at ?? conversation.last_loop_alert_at,
+                      },
+                      "Bot externo ou mensagem automática identificada pela IA",
+                    );
+                  }
+                  return;
                 }
-                return;
               }
             }
 

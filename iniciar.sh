@@ -131,6 +131,16 @@ fi
 
 node "$DIR/scripts/verificar-licenca.mjs" || true
 
+# 1b. Garante dependências instaladas (raiz e whatsapp-gateway) caso tenham sido limpas do disco
+if [ ! -d "$DIR/node_modules/next" ]; then
+  echo "📦 Instalando dependências do aplicativo (node_modules ausente)..."
+  npm ci --no-audit --no-fund --prefix "$DIR"
+fi
+if [ ! -d "$DIR/whatsapp-gateway/node_modules/@whiskeysockets/baileys" ]; then
+  echo "📦 Instalando dependências do Gateway WhatsApp (whatsapp-gateway/node_modules ausente)..."
+  npm ci --no-audit --no-fund --prefix "$DIR/whatsapp-gateway"
+fi
+
 # 2. Instância única: encerra graciosamente qualquer execução anterior
 echo "🧹 [1/5] Verificando instâncias anteriores..."
 stop_pid_file "$DIR/logs/iniciar.pid"
@@ -256,6 +266,7 @@ set -a
 set +a
 export PORT=3000
 export NEXT_PORT=3000
+export ATENDEAI_LICENSE_FILE="$DIR/.atendeai-license.json"
 export NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}"
 export no_proxy="$NO_PROXY"
 
