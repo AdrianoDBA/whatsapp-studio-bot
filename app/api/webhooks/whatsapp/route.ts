@@ -40,6 +40,7 @@ import {
   type InstanceTeamMember,
   type InstanceTeamRole,
   matchDeterministicRule,
+  matchExplicitAgentSwitch,
   shouldResetSpecialistToEntry,
 } from "@/lib/whatsapp/routing";
 import {
@@ -1225,7 +1226,38 @@ export async function POST(req: Request) {
                 !currentMember ||
                 (teamCtx.entryAgent && currentMember.id === teamCtx.entryAgent.id);
 
-              if (atEntryOrUnassigned) {
+              if (!atEntryOrUnassigned) {
+                const explicitSwitch = matchExplicitAgentSwitch({
+                  messageText: cleanText,
+                  currentAgentId: currentMember?.id,
+                  isPersonalContactMode: false,
+                  team: teamCtx.members,
+                });
+
+                if (explicitSwitch) {
+                  const switchedRaw =
+                    teamCtx.members.find((m) => m.agentId === explicitSwitch.member.agentId)
+                      ?.rawAgent ?? null;
+                  if (switchedRaw) {
+                    agent = switchedRaw;
+                    effectiveHandoffSummary = `Troca direta (${explicitSwitch.reason})`;
+                    await innerPool.query(
+                      `UPDATE public.whatsapp_conversations
+                       SET active_agent_id = $1,
+                           active_agent_assigned_at = now(),
+                           handoff_summary = $2,
+                           updated_at = now()
+                       WHERE id = $3`,
+                      [switchedRaw.id, effectiveHandoffSummary, conversation.id],
+                    );
+                    console.log(
+                      `[webhook/whatsapp] Troca direta solicitada: ${currentMember?.slug} -> ${switchedRaw.slug} (${explicitSwitch.reason}).`,
+                    );
+                  }
+                }
+              }
+
+              if (!agent && atEntryOrUnassigned) {
                 const fastMatch = matchDeterministicRule({
                   messageText: cleanText,
                   contactCategory: matchedContact?.category ?? null,
@@ -1553,11 +1585,12 @@ export async function POST(req: Request) {
                   respostaTexto = outcome.data.output.trim();
                   runId = outcome.data.runId;
 
-                  // Single-turn instant handoff (max 1 hop): if agent called transferir-agente,
-                  // immediately dispatch the destination specialist within this same reply turn.
+                  // Single-turn instant handoff (max 1 hop): if agent transferred or returned to reception,
+                  // immediately dispatch the destination agent within this same reply turn.
                   if (
                     !isPersonalContactMode &&
-                    outcome.data.toolsUsed.includes("transferir-agente")
+                    (outcome.data.toolsUsed.includes("transferir-agente") ||
+                      outcome.data.toolsUsed.includes("devolver-recepcao"))
                   ) {
                     const postTransferRes = await innerPool.query<{
                       active_agent_id: string | null;

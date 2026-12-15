@@ -68,6 +68,7 @@ export type OrgScopedKnowledge = {
     baseSlug?: string | null;
     limit?: number;
     minSimilarity?: number;
+    signal?: AbortSignal;
   }): Promise<KnowledgeSearchResult>;
 };
 

@@ -1,7 +1,10 @@
+import os from "node:os";
 import path from "node:path";
 
 const LOCAL_MODEL_ID = "Xenova/multilingual-e5-small";
 export const TARGET_EMBEDDING_DIMS = 1536;
+export const LOCAL_EMBEDDING_QUERY_TIMEOUT_MS = 25_000;
+export const LOCAL_EMBEDDING_PASSAGE_TIMEOUT_MS = 90_000;
 
 type FeatureExtractionPipeline = (
   texts: string[],
@@ -16,7 +19,63 @@ let lastStatus: { ready: boolean; loading: boolean; error: string | null } = {
 };
 
 export function getLocalEmbeddingCacheDir(): string {
-  return path.join(process.cwd(), ".cache", "hf-models");
+  const custom = process.env.ATENDEAI_HF_CACHE_DIR?.trim();
+  if (custom) return custom;
+  return path.join(os.homedir(), ".cache", "atendeai", "hf-models");
+}
+
+function withTimeoutAndSignal<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<T> {
+  if (signal?.aborted) {
+    return Promise.reject(
+      new Error("A busca local foi cancelada antes de iniciar. Tente novamente em instantes."),
+    );
+  }
+  // Evita UnhandledPromiseRejection caso o timeout vença antes da promise terminar.
+  promise.catch(() => {});
+
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (signal && onAbort) {
+        signal.removeEventListener("abort", onAbort);
+      }
+    };
+    const finishResolve = (val: T) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(val);
+    };
+    const finishReject = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const timer = setTimeout(() => {
+      finishReject(
+        new Error("O motor de busca local demorou para responder. Tente novamente em instantes."),
+      );
+    }, timeoutMs);
+
+    const onAbort = signal
+      ? () => {
+          finishReject(new Error("A busca local foi cancelada pelo tempo limite da execução."));
+        }
+      : null;
+
+    if (signal && onAbort) {
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+
+    promise.then(finishResolve, finishReject);
+  });
 }
 
 /**
@@ -74,13 +133,22 @@ async function getPipeline(): Promise<FeatureExtractionPipeline> {
 export async function embedLocalTexts(
   texts: string[],
   mode: "passage" | "query" = "passage",
+  options?: { signal?: AbortSignal; timeoutMs?: number },
 ): Promise<number[][]> {
   if (texts.length === 0) return [];
-  const extractor = await getPipeline();
+  const defaultTimeout =
+    mode === "query" ? LOCAL_EMBEDDING_QUERY_TIMEOUT_MS : LOCAL_EMBEDDING_PASSAGE_TIMEOUT_MS;
+  const effectiveTimeout = options?.timeoutMs ?? defaultTimeout;
+
+  const extractor = await withTimeoutAndSignal(getPipeline(), effectiveTimeout, options?.signal);
   const prefix = mode === "query" ? "query: " : "passage: ";
   const prepared = texts.map((t) => `${prefix}${t.replace(/\s+/g, " ").trim()}`);
 
-  const output = await extractor(prepared, { pooling: "mean", normalize: true });
+  const output = await withTimeoutAndSignal(
+    extractor(prepared, { pooling: "mean", normalize: true }),
+    effectiveTimeout,
+    options?.signal,
+  );
   const batchSize = output.dims[0] ?? texts.length;
   const hiddenSize = output.dims[1] ?? 384;
   const flat = output.data;

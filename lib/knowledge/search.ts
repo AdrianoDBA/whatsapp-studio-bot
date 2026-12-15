@@ -95,6 +95,7 @@ export async function searchKnowledgeBase(params: {
   limit?: number;
   minSimilarity?: number;
   agentId?: string | null;
+  signal?: AbortSignal;
 }): Promise<KnowledgeSearchResult> {
   const pergunta = typeof params.query === "string" ? params.query.trim() : "";
   if (pergunta.length < 2) {
@@ -158,7 +159,12 @@ export async function searchKnowledgeBase(params: {
       organizationId: params.organizationId,
       supabase: params.supabase,
     });
-    const lote = await gerarEmbeddings({ modelo, textos: [perguntaCortada], mode: "query" });
+    const lote = await gerarEmbeddings({
+      modelo,
+      textos: [perguntaCortada],
+      mode: "query",
+      signal: params.signal,
+    });
     const primeiro = lote.vetores[0];
     if (!primeiro) throw new Error("embedding vazio");
     vetor = vetorParaTexto(primeiro);
@@ -277,6 +283,7 @@ export function createOrgScopedKnowledge(
         limit: p.limit,
         minSimilarity: p.minSimilarity,
         agentId: agentId ?? null,
+        signal: p.signal,
       });
     },
   };

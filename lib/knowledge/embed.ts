@@ -61,7 +61,9 @@ export async function gerarEmbeddings(p: {
   if (p.textos.length === 0) return { vetores: [], tokens: 0, costMicros: 0 };
 
   if (p.modelo.provider === "local") {
-    const vetores = await embedLocalTexts(p.textos, p.mode ?? "passage");
+    const vetores = await embedLocalTexts(p.textos, p.mode ?? "passage", {
+      signal: p.signal,
+    });
     for (const vetor of vetores) {
       if (vetor.length !== DIMENSOES) {
         throw new Error(

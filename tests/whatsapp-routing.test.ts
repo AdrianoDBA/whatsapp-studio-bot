@@ -4,6 +4,7 @@ import {
   formatHistoryForMultiAgent,
   type InstanceTeamMember,
   matchDeterministicRule,
+  matchExplicitAgentSwitch,
   normalizeRoutingText,
   parseKeywordsCsv,
   shouldResetSpecialistToEntry,
@@ -275,6 +276,107 @@ describe("lib/whatsapp/routing", () => {
           content: "Aqui é o financeiro, já gerei seu Pix.",
         },
       ]);
+    });
+  });
+
+  describe("matchExplicitAgentSwitch", () => {
+    const teamWithNames: InstanceTeamMember[] = [
+      makeMember({
+        id: "m-entry",
+        agentId: "ag-clara",
+        agentSlug: "atendimento",
+        agentName: "Secretária Clara",
+        signatureLabel: "Clara — Atendimento",
+        role: "entry",
+        priority: 0,
+      }),
+      makeMember({
+        id: "m-sales",
+        agentId: "ag-marcos",
+        agentSlug: "consultor-saas",
+        agentName: "Marcos",
+        signatureLabel: "Marcos — Vendas",
+        role: "specialist",
+        priority: 15,
+      }),
+      makeMember({
+        id: "m-eng",
+        agentId: "ag-bruno",
+        agentSlug: "bruno",
+        agentName: "Bruno",
+        signatureLabel: "Bruno — Engenharia",
+        role: "specialist",
+        priority: 20,
+      }),
+    ];
+
+    it("retorna para a recepção quando o cliente chama pelo nome ou pede recepção", () => {
+      expect(
+        matchExplicitAgentSwitch({
+          messageText: "Clara",
+          currentAgentId: "ag-bruno",
+          isPersonalContactMode: false,
+          team: teamWithNames,
+        })?.member.agentId,
+      ).toBe("ag-clara");
+
+      expect(
+        matchExplicitAgentSwitch({
+          messageText: "Quero falar com a Clara",
+          currentAgentId: "ag-bruno",
+          isPersonalContactMode: false,
+          team: teamWithNames,
+        })?.member.agentId,
+      ).toBe("ag-clara");
+
+      expect(
+        matchExplicitAgentSwitch({
+          messageText: "Quero voltar pra recepção",
+          currentAgentId: "ag-bruno",
+          isPersonalContactMode: false,
+          team: teamWithNames,
+        })?.member.agentId,
+      ).toBe("ag-clara");
+    });
+
+    it("troca diretamente de um especialista para outro quando chamado pelo nome", () => {
+      expect(
+        matchExplicitAgentSwitch({
+          messageText: "Passa pro Marcos por favor",
+          currentAgentId: "ag-bruno",
+          isPersonalContactMode: false,
+          team: teamWithNames,
+        })?.member.agentId,
+      ).toBe("ag-marcos");
+
+      expect(
+        matchExplicitAgentSwitch({
+          messageText: "Marcos?",
+          currentAgentId: "ag-bruno",
+          isPersonalContactMode: false,
+          team: teamWithNames,
+        })?.member.agentId,
+      ).toBe("ag-marcos");
+    });
+
+    it("não troca em mensagens normais nem no modo de contato pessoal", () => {
+      expect(
+        matchExplicitAgentSwitch({
+          messageText: "Qual a arquitetura recomendada para a API?",
+          currentAgentId: "ag-bruno",
+          isPersonalContactMode: false,
+          team: teamWithNames,
+        }),
+      ).toBeNull();
+
+      expect(
+        matchExplicitAgentSwitch({
+          messageText: "Quero falar com o Marcos",
+          currentAgentId: "ag-bruno",
+          isPersonalContactMode: true,
+          team: teamWithNames,
+        }),
+      ).toBeNull();
     });
   });
 });

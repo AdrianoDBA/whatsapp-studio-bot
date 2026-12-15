@@ -227,7 +227,18 @@ if port_open "127.0.0.1" 3000; then
   exit 1
 fi
 
-# 4. Prepara build de produção (rápido e sem recompilar por tela) ou modo --dev
+# 4. Preserva cache local de embeddings fora da pasta .next e prepara build de produção
+HF_PERSIST_DIR="${ATENDEAI_HF_CACHE_DIR:-$HOME/.cache/atendeai/hf-models}"
+if [ ! -d "$HF_PERSIST_DIR/Xenova" ]; then
+  for legacy_hf in "$DIR/.next/standalone/.cache/hf-models" "$DIR/.cache/hf-models"; do
+    if [ -d "$legacy_hf/Xenova" ]; then
+      mkdir -p "$HF_PERSIST_DIR"
+      cp -Rn "$legacy_hf/." "$HF_PERSIST_DIR/" 2>/dev/null || true
+      break
+    fi
+  done
+fi
+
 if [ "$DEV_MODE" = "0" ]; then
   CURRENT_HASH="$(compute_build_hash)"
   SAVED_HASH=""

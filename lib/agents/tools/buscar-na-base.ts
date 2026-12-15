@@ -128,6 +128,7 @@ export const buscarNaBase = defineTool({
         query: input.pergunta,
         baseSlug: input.base ?? null,
         limit: limite,
+        signal: ctx.signal,
       });
     } catch (err) {
       // Falha prevista vira DADO pro modelo (ele lê e explica pra pessoa), não

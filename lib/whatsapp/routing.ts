@@ -157,6 +157,122 @@ export function matchDeterministicRule(params: {
   return null;
 }
 
+const GENERIC_AGENT_TOKENS = new Set([
+  "secretaria",
+  "recepcao",
+  "atendimento",
+  "agente",
+  "virtual",
+  "assistente",
+  "especialista",
+  "consultor",
+  "analista",
+  "engenheiro",
+  "suporte",
+  "tecnico",
+  "comercial",
+  "vendas",
+  "financeiro",
+  "principal",
+  "sistema",
+  "equipe",
+  "geral",
+  "saas",
+  "dados",
+  "software",
+  "computador",
+]);
+
+function extractAgentNameTokens(member: InstanceTeamMember): string[] {
+  const tokens: string[] = [];
+  const seen = new Set<string>();
+  const addFromText = (raw: string | null | undefined) => {
+    if (!raw) return;
+    const normalized = normalizeRoutingText(raw);
+    for (const part of normalized.split(/[^a-z0-9]+/)) {
+      if (part.length < 4 || GENERIC_AGENT_TOKENS.has(part) || seen.has(part)) continue;
+      seen.add(part);
+      tokens.push(part);
+    }
+  };
+
+  addFromText(member.agentName);
+  addFromText(member.signatureLabel?.split(/[—\-•|]/)[0]);
+  addFromText(member.agentSlug.replace(/-/g, " "));
+  return tokens;
+}
+
+export function matchExplicitAgentSwitch(params: {
+  messageText: string;
+  currentAgentId: string | null | undefined;
+  isPersonalContactMode: boolean;
+  team: readonly InstanceTeamMember[];
+}): DeterministicMatchResult | null {
+  if (params.isPersonalContactMode) {
+    return null;
+  }
+
+  const normalizedMsg = normalizeRoutingText(params.messageText ?? "");
+  if (!normalizedMsg) {
+    return null;
+  }
+
+  const candidates = [...params.team]
+    .filter((m) => m.isEnabled && m.status === "active" && m.agentId !== params.currentAgentId)
+    .sort((a, b) => a.priority - b.priority);
+
+  if (candidates.length === 0) {
+    return null;
+  }
+
+  const strippedMsg = normalizedMsg.replace(/^[!?.,;:\s]+|[!?.,;:\s]+$/g, "");
+  const hasSwitchPhrase =
+    /^(?:oi|ola|ei|alo|fala|chama|quero falar com|queria falar com|falar com|voltar para|voltar pra|volta para|volta pra|passa para|passa pra|passa pro|transfere para|transfere pra|transfere pro|cade)\b/i.test(
+      normalizedMsg,
+    );
+
+  for (const member of candidates) {
+    if (
+      member.role === "entry" &&
+      (/\b(?:voltar para|voltar pra|volta para|volta pra|falar com a|falar com|passa para a|passa pra|transfere para a|transfere pra)\s+(?:recepcao|secretaria|atendimento)\b/i.test(
+        normalizedMsg,
+      ) ||
+        /^(?:recepcao|secretaria)$/.test(strippedMsg))
+    ) {
+      return {
+        member,
+        matchedBy: "keyword",
+        matchedValue: "recepcao",
+        reason: "solicitação direta de retorno à recepção",
+      };
+    }
+
+    const tokens = extractAgentNameTokens(member);
+    for (const token of tokens) {
+      const escaped = escapeRegExp(token);
+      const startsWithCallout = new RegExp(`^${escaped}[?!.,]`, "i").test(normalizedMsg);
+      const endsAfterComma = new RegExp(`[,;]\\s*(?:a|o)?\\s*${escaped}[?!.,]?$`, "i").test(
+        normalizedMsg,
+      );
+      if (
+        strippedMsg === token ||
+        startsWithCallout ||
+        endsAfterComma ||
+        (hasSwitchPhrase && matchesKeywordWithBoundaries(normalizedMsg, token))
+      ) {
+        return {
+          member,
+          matchedBy: "keyword",
+          matchedValue: token,
+          reason: `solicitação direta por "${token}"`,
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
 export function formatAgentSignature(params: {
   text: string;
   signatureEnabled?: boolean | null;
