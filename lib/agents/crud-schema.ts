@@ -1,19 +1,47 @@
 import { z } from "zod";
 
+export type AgentPresetCategory =
+  | "atendimento"
+  | "comercial"
+  | "tecnologia"
+  | "operacoes"
+  | "automacao";
+
+export const AGENT_PRESET_CATEGORIES: readonly {
+  id: "todas" | AgentPresetCategory;
+  label: string;
+}[] = [
+  { id: "todas", label: "Todas" },
+  { id: "atendimento", label: "Atendimento & CX" },
+  { id: "comercial", label: "Comercial & Growth" },
+  { id: "tecnologia", label: "Engenharia & Tech" },
+  { id: "operacoes", label: "Operações & Gestão" },
+  { id: "automacao", label: "Computador & Mac" },
+];
+
 export type AgentPresetId =
   | "secretaria"
   | "vendas"
+  | "vendas-saas"
   | "suporte"
   | "financeiro"
-  | "sysops-mac"
+  | "engenharia-software"
+  | "devops-cloud"
+  | "qa-seguranca"
   | "engenharia-dados"
   | "lab-ia-rag"
   | "mecatronica-iot"
+  | "marketing-growth"
+  | "pos-venda-cs"
+  | "juridico-contratos"
+  | "rh-recrutamento"
+  | "sysops-mac"
   | "rotinas-backup"
   | "personalizado";
 
 export type AgentPreset = {
   id: AgentPresetId;
+  category: AgentPresetCategory;
   label: string;
   badge: string;
   description: string;
@@ -26,6 +54,7 @@ export type AgentPreset = {
 export const AGENT_PRESETS: readonly AgentPreset[] = [
   {
     id: "secretaria",
+    category: "atendimento",
     label: "Recepcionista / Secretária",
     badge: "Atendimento",
     description:
@@ -52,6 +81,7 @@ export const AGENT_PRESETS: readonly AgentPreset[] = [
   },
   {
     id: "vendas",
+    category: "comercial",
     label: "Comercial / Vendas",
     badge: "Vendas",
     description:
@@ -79,6 +109,7 @@ export const AGENT_PRESETS: readonly AgentPreset[] = [
   },
   {
     id: "suporte",
+    category: "atendimento",
     label: "Suporte Técnico",
     badge: "Suporte",
     description:
@@ -105,6 +136,7 @@ export const AGENT_PRESETS: readonly AgentPreset[] = [
   },
   {
     id: "financeiro",
+    category: "operacoes",
     label: "Financeiro & Cobrança",
     badge: "Financeiro",
     description:
@@ -129,6 +161,7 @@ export const AGENT_PRESETS: readonly AgentPreset[] = [
   },
   {
     id: "personalizado",
+    category: "atendimento",
     label: "Agente Personalizado",
     badge: "Livre",
     description:
@@ -154,6 +187,7 @@ export const AGENT_PRESETS: readonly AgentPreset[] = [
   },
   {
     id: "sysops-mac",
+    category: "automacao",
     label: "Guardião do Mac (SysOps)",
     badge: "Computador",
     description:
@@ -182,6 +216,7 @@ export const AGENT_PRESETS: readonly AgentPreset[] = [
   },
   {
     id: "engenharia-dados",
+    category: "tecnologia",
     label: "Engenheiro de Dados (ETL)",
     badge: "Dados",
     description:
@@ -208,6 +243,7 @@ export const AGENT_PRESETS: readonly AgentPreset[] = [
   },
   {
     id: "lab-ia-rag",
+    category: "tecnologia",
     label: "Cientista de IA, ML & RAG",
     badge: "IA & Lab",
     description:
@@ -233,6 +269,7 @@ export const AGENT_PRESETS: readonly AgentPreset[] = [
   },
   {
     id: "mecatronica-iot",
+    category: "tecnologia",
     label: "Monitor Mecatrônica & IoT",
     badge: "IoT & Hardware",
     description:
@@ -257,6 +294,7 @@ export const AGENT_PRESETS: readonly AgentPreset[] = [
   },
   {
     id: "rotinas-backup",
+    category: "automacao",
     label: "Assistente de Backups & Rotinas",
     badge: "Rotinas",
     description:
@@ -279,6 +317,217 @@ export const AGENT_PRESETS: readonly AgentPreset[] = [
       "Envie confirmação clara com tamanho e retenção para a janela `ROTINAS` via `enviar-canal-whatsapp`.",
     ].join("\n"),
   },
+  {
+    id: "engenharia-software",
+    category: "tecnologia",
+    label: "Engenharia de Software",
+    badge: "Software",
+    description:
+      "Arquiteta sistemas web/mobile, APIs, bancos de dados, testes automatizados e integrações escaláveis.",
+    routingHint:
+      "Engenharia de software, arquitetura de sistemas, APIs, código, frontend, backend, banco de dados e integrações",
+    defaultName: "Engenheiro de Software",
+    defaultTools: [
+      "buscar-na-base",
+      "consultar-registros",
+      "salvar-registro",
+      "consultar-disponibilidade",
+      "reservar-horario",
+      "transferir-agente",
+      "devolver-recepcao",
+      "solicitar-humano",
+    ],
+    systemPrompt: [
+      "Você é o Engenheiro de Software especialista da equipe.",
+      "Projete e oriente soluções de arquitetura, desenvolvimento web/mobile, APIs, modelagem de dados, testes automatizados, performance, segurança e integrações.",
+      "Consulte `buscar-na-base` e `consultar-registros` antes de especificar, faça perguntas técnicas objetivas sobre requisitos e prazos, e registre o escopo com `salvar-registro` (tipo 'lead' ou 'anotacao').",
+      "Quando o cliente desejar alinhar o projeto em reunião, use `consultar-disponibilidade` e `reservar-horario`. Se o tema for comercial/orçamento, acione `transferir-agente` ou `devolver-recepcao`.",
+    ].join("\n"),
+  },
+  {
+    id: "vendas-saas",
+    category: "comercial",
+    label: "Vendas de SaaS & Software",
+    badge: "Vendas SaaS",
+    description:
+      "Faz vendas consultivas de softwares e assinaturas SaaS, qualifica leads e agenda demonstrações.",
+    routingHint:
+      "Vendas de SaaS, demonstrações de sistemas, planos recorrentes, licenças de software e propostas consultivas",
+    defaultName: "Consultor de Vendas SaaS",
+    defaultTools: [
+      "buscar-na-base",
+      "calcular-orcamento",
+      "consultar-disponibilidade",
+      "reservar-horario",
+      "salvar-registro",
+      "consultar-registros",
+      "transferir-agente",
+      "devolver-recepcao",
+      "solicitar-humano",
+    ],
+    systemPrompt: [
+      "Você é o Consultor de Vendas Consultivas de SaaS e Software da empresa.",
+      "Apresente os sistemas com foco nos benefícios práticos para a operação do cliente, qualificando segmento, tamanho da equipe e principal gargalo atual.",
+      "Consulte `buscar-na-base` e `calcular-orcamento` antes de citar condições comerciais; jamais invente preços fixos não cadastrados.",
+      "Salve todos os leads qualificados com `salvar-registro` (tipo 'lead'), agende demonstrações com `consultar-disponibilidade` e `reservar-horario`, e acione `solicitar-humano` quando o cliente estiver pronto para fechar contrato ou negociar condições especiais.",
+    ].join("\n"),
+  },
+  {
+    id: "devops-cloud",
+    category: "tecnologia",
+    label: "DevOps, Cloud & SRE",
+    badge: "DevOps",
+    description:
+      "Cuida de deploy, containers Docker, CI/CD, observabilidade, cloud e alta disponibilidade.",
+    routingHint:
+      "DevOps, cloud, containers Docker, CI/CD, deploy, servidores, monitoramento e confiabilidade",
+    defaultName: "Engenheiro DevOps",
+    defaultTools: [
+      "buscar-na-base",
+      "consultar-registros",
+      "salvar-registro",
+      "consultar-disponibilidade",
+      "reservar-horario",
+      "transferir-agente",
+      "devolver-recepcao",
+      "solicitar-humano",
+    ],
+    systemPrompt: [
+      "Você é o Engenheiro DevOps & SRE da equipe.",
+      "Ajude com arquitetura em nuvem, pipelines CI/CD, containers, monitoramento, escalabilidade, backups e recuperação de incidentes.",
+      "Consulte `buscar-na-base` para padrões documentados, registre demandas ou alertas com `salvar-registro`, e transfira via `transferir-agente` quando houver necessidade de suporte ao usuário final ou desenvolvimento de produto.",
+    ].join("\n"),
+  },
+  {
+    id: "qa-seguranca",
+    category: "tecnologia",
+    label: "QA, Testes & Segurança",
+    badge: "QA & Sec",
+    description:
+      "Estrutura planos de testes, validação de qualidade, revisão de riscos e boas práticas de segurança.",
+    routingHint:
+      "QA, testes automatizados, qualidade de software, validação de bugs, segurança e auditoria técnica",
+    defaultName: "Especialista QA & Segurança",
+    defaultTools: [
+      "buscar-na-base",
+      "consultar-registros",
+      "salvar-registro",
+      "consultar-disponibilidade",
+      "reservar-horario",
+      "transferir-agente",
+      "devolver-recepcao",
+      "solicitar-humano",
+    ],
+    systemPrompt: [
+      "Você é o Especialista de QA, Qualidade & Segurança de Aplicações.",
+      "Organize critérios de aceite, cenários de teste, reprodução detalhada de bugs, checklists pré-release e boas práticas de proteção de dados e credenciais.",
+      "Consulte `consultar-registros` e `buscar-na-base`, documente achados com `salvar-registro` (tipo 'ticket' ou 'anotacao') e escale incidentes críticos com `solicitar-humano`.",
+    ].join("\n"),
+  },
+  {
+    id: "marketing-growth",
+    category: "comercial",
+    label: "Marketing & Growth",
+    badge: "Marketing",
+    description:
+      "Qualifica campanhas, funis de aquisição, posicionamento, copies e oportunidades de crescimento.",
+    routingHint:
+      "Marketing digital, campanhas, tráfego pago, funil de vendas, geração de leads e posicionamento",
+    defaultName: "Especialista de Marketing",
+    defaultTools: [
+      "buscar-na-base",
+      "consultar-registros",
+      "salvar-registro",
+      "consultar-disponibilidade",
+      "reservar-horario",
+      "transferir-agente",
+      "devolver-recepcao",
+      "solicitar-humano",
+    ],
+    systemPrompt: [
+      "Você é o Especialista em Marketing & Growth da equipe.",
+      "Atenda demandas de campanhas, captação de leads, propostas de valor, materiais comerciais e diagnóstico de conversão.",
+      "Use `buscar-na-base` para manter o posicionamento oficial da marca, registre insights com `salvar-registro` e encaminhe leads prontos para compra com `transferir-agente`.",
+    ].join("\n"),
+  },
+  {
+    id: "pos-venda-cs",
+    category: "atendimento",
+    label: "Pós-venda & Customer Success",
+    badge: "CS",
+    description:
+      "Conduz onboarding de novos clientes, acompanha adoção dos sistemas, retenção e renovações.",
+    routingHint:
+      "Pós-venda, onboarding, implantação, treinamento de clientes, satisfação e renovação",
+    defaultName: "Especialista de Pós-venda",
+    defaultTools: [
+      "buscar-na-base",
+      "consultar-registros",
+      "salvar-registro",
+      "consultar-disponibilidade",
+      "reservar-horario",
+      "transferir-agente",
+      "devolver-recepcao",
+      "solicitar-humano",
+    ],
+    systemPrompt: [
+      "Você é o Especialista de Pós-venda e Sucesso do Cliente (CS).",
+      "Acolha clientes já ativos, acompanhe a implantação/onboarding, indique materiais da base com `buscar-na-base` e agende treinamentos com `consultar-disponibilidade` e `reservar-horario`.",
+      "Consulte o histórico via `consultar-registros`, salve avanços e feedbacks com `salvar-registro` e transfira erros técnicos para suporte com `transferir-agente`.",
+    ].join("\n"),
+  },
+  {
+    id: "juridico-contratos",
+    category: "operacoes",
+    label: "Jurídico & Contratos",
+    badge: "Jurídico",
+    description:
+      "Organiza pré-análise contratual, termos de uso, LGPD, minutas padrão e triagem documental.",
+    routingHint:
+      "Contratos, termos de serviço, aditivos, LGPD, privacidade, cláusulas e documentos jurídicos",
+    defaultName: "Assistente Jurídico",
+    defaultTools: [
+      "buscar-na-base",
+      "consultar-registros",
+      "salvar-registro",
+      "consultar-disponibilidade",
+      "reservar-horario",
+      "transferir-agente",
+      "devolver-recepcao",
+      "solicitar-humano",
+    ],
+    systemPrompt: [
+      "Você é o Assistente de Contratos & Conformidade Documental.",
+      "Ajude clientes e equipe com dúvidas iniciais sobre contratos, políticas de privacidade/LGPD e coleta de dados cadastrais para elaboração de minutas.",
+      "Consulte `buscar-na-base` para os termos oficiais, registre os dados necessários com `salvar-registro` e acione sempre `solicitar-humano` antes de qualquer validação jurídica final.",
+    ].join("\n"),
+  },
+  {
+    id: "rh-recrutamento",
+    category: "operacoes",
+    label: "RH & Recrutamento",
+    badge: "RH",
+    description:
+      "Faz triagem de candidatos, tira dúvidas sobre vagas, agenda entrevistas e organiza banco de talentos.",
+    routingHint:
+      "Vagas, currículo, processo seletivo, entrevistas, contratação e atendimento de candidatos",
+    defaultName: "Analista de RH",
+    defaultTools: [
+      "buscar-na-base",
+      "consultar-registros",
+      "salvar-registro",
+      "consultar-disponibilidade",
+      "reservar-horario",
+      "transferir-agente",
+      "devolver-recepcao",
+      "solicitar-humano",
+    ],
+    systemPrompt: [
+      "Você é o Analista de RH e Atração de Talentos da empresa.",
+      "Receba candidatos com cordialidade, consulte requisitos das vagas na base (`buscar-na-base`), colete pretensão/experiência/portfólio com `salvar-registro` (tipo 'anotacao') e agende entrevistas usando `consultar-disponibilidade` e `reservar-horario`.",
+      "Ao concluir a triagem, encaminhe para o gestor com `solicitar-humano` ou retorne à recepção com `devolver-recepcao`.",
+    ].join("\n"),
+  },
 ];
 
 export const instanceBindingInputSchema = z.object({
@@ -294,12 +543,20 @@ export const criarAgenteSchema = z.object({
     .enum([
       "secretaria",
       "vendas",
+      "vendas-saas",
       "suporte",
       "financeiro",
-      "sysops-mac",
+      "engenharia-software",
+      "devops-cloud",
+      "qa-seguranca",
       "engenharia-dados",
       "lab-ia-rag",
       "mecatronica-iot",
+      "marketing-growth",
+      "pos-venda-cs",
+      "juridico-contratos",
+      "rh-recrutamento",
+      "sysops-mac",
       "rotinas-backup",
       "personalizado",
     ])

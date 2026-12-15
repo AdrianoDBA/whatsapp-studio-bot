@@ -36,7 +36,12 @@ import {
   criarAgenteAction,
   excluirAgenteAction,
 } from "@/lib/agents/crud-actions";
-import { AGENT_PRESETS, type AgentPresetId } from "@/lib/agents/crud-schema";
+import {
+  AGENT_PRESET_CATEGORIES,
+  AGENT_PRESETS,
+  type AgentPresetCategory,
+  type AgentPresetId,
+} from "@/lib/agents/crud-schema";
 import type { Agent } from "@/lib/agents/queries";
 import type { ToolCatalogEntry } from "@/lib/agents/tools";
 import { parseKeywordsCsv } from "@/lib/whatsapp/routing";
@@ -82,6 +87,7 @@ export function AgentesClient({
   const [modalOpen, setModalOpen] = useState(false);
 
   // New agent modal state
+  const [presetCategory, setPresetCategory] = useState<"todas" | AgentPresetCategory>("todas");
   const [presetId, setPresetId] = useState<AgentPresetId>("vendas");
   const firstPreset = AGENT_PRESETS.find((p) => p.id === "vendas") ?? AGENT_PRESETS[0];
   const [newName, setNewName] = useState(firstPreset?.defaultName ?? "Consultor Comercial");
@@ -89,6 +95,16 @@ export function AgentesClient({
   const [newRoutingHint, setNewRoutingHint] = useState(firstPreset?.routingHint ?? "");
   const [newPrompt, setNewPrompt] = useState(firstPreset?.systemPrompt ?? "");
   const [selectedTools, setSelectedTools] = useState<string[]>(firstPreset?.defaultTools ?? []);
+
+  const filteredPresets =
+    presetCategory === "todas"
+      ? AGENT_PRESETS
+      : AGENT_PRESETS.filter((p) => p.category === presetCategory);
+
+  function openCreateModal() {
+    setPresetCategory("todas");
+    setModalOpen(true);
+  }
 
   // Optional immediate WhatsApp team link
   const [bindInstanceId, setBindInstanceId] = useState<string>(instances[0]?.id ?? "");
@@ -202,7 +218,7 @@ export function AgentesClient({
         </div>
 
         {podeAdministrar && (
-          <Button onClick={() => setModalOpen(true)} className="gap-1.5">
+          <Button onClick={openCreateModal} className="gap-1.5">
             <PlusIcon className="h-4 w-4" />
             Novo Agente
           </Button>
@@ -384,10 +400,38 @@ export function AgentesClient({
           </DialogHeader>
 
           <form onSubmit={handleCreateAgent} className="space-y-5 pt-2">
-            <div className="space-y-2">
-              <Label className="text-xs">1. Escolha a especialidade</Label>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                {AGENT_PRESETS.map((preset) => {
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Label className="text-xs">1. Escolha a especialidade</Label>
+                <span className="text-[11px] text-muted-foreground">
+                  {filteredPresets.length} especialidade{filteredPresets.length === 1 ? "" : "s"}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {AGENT_PRESET_CATEGORIES.map((category) => {
+                  const isCategoryActive = presetCategory === category.id;
+                  const count =
+                    category.id === "todas"
+                      ? AGENT_PRESETS.length
+                      : AGENT_PRESETS.filter((p) => p.category === category.id).length;
+                  return (
+                    <button
+                      key={category.id}
+                      type="button"
+                      onClick={() => setPresetCategory(category.id)}
+                      className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                        isCategoryActive
+                          ? "border-primary bg-primary text-primary-foreground"
+                          : "border-border/70 bg-background text-muted-foreground hover:bg-muted/40 hover:text-foreground"
+                      }`}
+                    >
+                      {category.label} ({count})
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="grid max-h-72 grid-cols-1 gap-2 overflow-y-auto pr-1 sm:grid-cols-3">
+                {filteredPresets.map((preset) => {
                   const selected = presetId === preset.id;
                   return (
                     <button
@@ -400,8 +444,18 @@ export function AgentesClient({
                           : "border-border/70 hover:bg-muted/30"
                       }`}
                     >
-                      <p className="font-medium text-xs text-foreground">{preset.label}</p>
-                      <p className="mt-0.5 text-[11px] text-muted-foreground line-clamp-2">
+                      <div className="flex items-start justify-between gap-1.5">
+                        <p className="font-medium text-xs text-foreground leading-snug">
+                          {preset.label}
+                        </p>
+                        <Badge
+                          variant="secondary"
+                          className="shrink-0 px-1.5 py-0 text-[10px] font-normal"
+                        >
+                          {preset.badge}
+                        </Badge>
+                      </div>
+                      <p className="mt-1 text-[11px] text-muted-foreground line-clamp-2">
                         {preset.description}
                       </p>
                     </button>
