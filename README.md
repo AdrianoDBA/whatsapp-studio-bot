@@ -26,7 +26,8 @@ flowchart LR
 
 ### 1. RAG Pipeline Completo 100% Local
 - **Ingestão de documentos** ([`lib/knowledge/`](./lib/knowledge/)): faça upload de PDFs, Word (`.docx`), TXT ou Markdown pela tela **Conhecimento**, ou jogue arquivos na pasta `~/AtendeAI-Workspace/inbox-docs/` e rode a receita `sync-inbox-pdfs`.
-- **Embeddings locais sem custo de API** ([`lib/ai/local-embeddings.ts`](./lib/ai/local-embeddings.ts)): utiliza `@huggingface/transformers` com o modelo multilíngue `Xenova/paraphrase-multilingual-MiniLM-L12-v2` (vetores de 384 dimensões cacheados localmente em `.cache/hf-models`), garantindo privacidade total e custo zero na indexação/consulta.
+- **Embeddings locais sem custo de API** ([`lib/ai/local-embeddings.ts`](./lib/ai/local-embeddings.ts)): utiliza `@huggingface/transformers` com o modelo multilíngue `Xenova/multilingual-e5-small` (vetores normalizados preenchidos para 1536 dimensões em `~/.cache/atendeai/hf-models`), garantindo privacidade total e custo zero na indexação/consulta.
+- **Arquitetura detalhada**: veja o mapa completo de módulos em [`docs/ARQUITETURA.md`](./docs/ARQUITETURA.md).
 - **Busca vetorial no PostgreSQL**: os trechos (`chunks`) ficam armazenados com índice vetorial `pgvector`, permitindo aos agentes responder com base nos seus manuais, catálogos e documentos técnicos via chat (`/api/chat`) ou WhatsApp.
 
 ### 2. WhatsApp Multi-Agente & Caixa de Entrada

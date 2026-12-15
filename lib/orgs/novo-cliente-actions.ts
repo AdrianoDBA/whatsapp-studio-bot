@@ -10,19 +10,27 @@ import { InvitationEmail } from "@/lib/email/templates/invitation";
 import { logError } from "@/lib/logger";
 import { materializarWorkspace } from "@/lib/seed/materializar";
 import { createClient } from "@/lib/supabase/server";
-import { buildSecretaryPrompt, type SecretaryConfig, type SecretaryTone } from "@/lib/whatsapp/secretary-prompt";
 import {
-  criarNovoClienteSchema,
+  buildSecretaryPrompt,
+  type SecretaryConfig,
+  type SecretaryTone,
+} from "@/lib/whatsapp/secretary-prompt";
+import {
   type CriarNovoClienteInput,
   type CriarNovoClienteOutput,
+  criarNovoClienteSchema,
 } from "./novo-cliente-schema";
 import { slugify } from "./slug";
 
+type ServerSupabaseClient = Awaited<ReturnType<typeof createClient>>;
 
 /**
  * Gera um slug amigável e único para a nova organização
  */
-async function gerarSlugDisponivel(baseName: string, supabase: any): Promise<string> {
+async function gerarSlugDisponivel(
+  baseName: string,
+  supabase: ServerSupabaseClient,
+): Promise<string> {
   let baseSlug = slugify(baseName);
   if (!baseSlug || baseSlug.length < 3) {
     baseSlug = `empresa-${Math.random().toString(36).substring(2, 6)}`;
@@ -77,7 +85,10 @@ export async function criarNovoClienteAction(
     .single();
 
   if (orgError || !org?.id) {
-    if (orgError?.message?.includes("23505") || orgError?.message?.toLowerCase().includes("duplicate")) {
+    if (
+      orgError?.message?.includes("23505") ||
+      orgError?.message?.toLowerCase().includes("duplicate")
+    ) {
       return { ok: false, error: "Um workspace com este nome já existe. Tente outro nome." };
     }
     logError("novo-cliente.create_org", orgError);
@@ -104,7 +115,8 @@ export async function criarNovoClienteAction(
     servicesText: parsed.data.servicosIniciais?.trim() || "",
     businessHours: "Segunda a Sexta das 08h às 18h",
     paymentMethods: "Pix, Cartão de Crédito e Dinheiro",
-    humanHandoff: "Caso o cliente solicite falar com um atendente humano ou precise de algo urgente, informe que nossa equipe entrará em contato em breve.",
+    humanHandoff:
+      "Caso o cliente solicite falar com um atendente humano ou precise de algo urgente, informe que nossa equipe entrará em contato em breve.",
     additionalNotes: "",
   };
 
@@ -119,12 +131,7 @@ export async function criarNovoClienteAction(
            config = $3,
            updated_at = now()
        WHERE organization_id = $4 AND slug = 'atendimento'`,
-      [
-        `Secretária (${assistantName})`,
-        initialPrompt,
-        JSON.stringify(initialConfig),
-        org.id,
-      ],
+      [`Secretária (${assistantName})`, initialPrompt, JSON.stringify(initialConfig), org.id],
     );
   } catch (err) {
     logError("novo-cliente.personalizar_secretaria", err);

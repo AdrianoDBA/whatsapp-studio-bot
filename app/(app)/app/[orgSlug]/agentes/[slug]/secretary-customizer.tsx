@@ -142,8 +142,9 @@ export function SecretaryCustomizer({
             "Configurações da secretária salvas com sucesso! O WhatsApp já está utilizando as novas regras.",
           );
         }
-      } catch (e: any) {
-        toast.error("Falha ao salvar configurações: " + (e.message || "Erro desconhecido"));
+      } catch (e: unknown) {
+        const message = e instanceof Error ? e.message : "Erro desconhecido";
+        toast.error(`Falha ao salvar configurações: ${message || "Erro desconhecido"}`);
       }
     });
   }

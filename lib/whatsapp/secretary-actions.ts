@@ -10,8 +10,14 @@ import { buildSecretaryPrompt, type SecretaryConfig, type SecretaryTone } from "
 const secretaryConfigSchema = z.object({
   orgSlug: z.string().min(1, "Slug da organização é obrigatório"),
   agentId: z.string().uuid("ID do agente inválido"),
-  assistantName: z.string().min(1, "Nome da assistente é obrigatório").max(60, "Máximo de 60 caracteres"),
-  companyName: z.string().min(1, "Nome da empresa é obrigatório").max(80, "Máximo de 80 caracteres"),
+  assistantName: z
+    .string()
+    .min(1, "Nome da assistente é obrigatório")
+    .max(60, "Máximo de 60 caracteres"),
+  companyName: z
+    .string()
+    .min(1, "Nome da empresa é obrigatório")
+    .max(80, "Máximo de 80 caracteres"),
   tone: z.enum(["acolhedor", "profissional", "objetivo", "descontraido"]),
   servicesText: z.string().max(8000, "Tabela de serviços muito longa (máximo 8.000 caracteres)"),
   businessHours: z.string().max(500, "Horários muito longos (máximo 500 caracteres)"),
@@ -45,7 +51,8 @@ export async function salvarConfiguracaoSecretariaAction(
     if (role !== "owner" && role !== "admin") {
       return {
         ok: false,
-        error: "Apenas donos ou administradores do workspace podem alterar a configuração da secretária.",
+        error:
+          "Apenas donos ou administradores do workspace podem alterar a configuração da secretária.",
       };
     }
 
@@ -98,14 +105,7 @@ export async function salvarConfiguracaoSecretariaAction(
            description = $4,
            updated_at = now()
        WHERE id = $5 AND organization_id = $6`,
-      [
-        JSON.stringify(config),
-        systemPrompt,
-        agentName,
-        agentDescription,
-        currentAgent.id,
-        org.id,
-      ],
+      [JSON.stringify(config), systemPrompt, agentName, agentDescription, currentAgent.id, org.id],
     );
 
     // Sincroniza também com whatsapp_instances
@@ -129,10 +129,12 @@ export async function salvarConfiguracaoSecretariaAction(
         config,
       },
     };
-  } catch (err: any) {
+  } catch (err: unknown) {
+    const message =
+      err instanceof Error ? err.message : "Erro inesperado ao salvar configuração da secretária.";
     return {
       ok: false,
-      error: err.message || "Erro inesperado ao salvar configuração da secretária.",
+      error: message || "Erro inesperado ao salvar configuração da secretária.",
     };
   }
 }

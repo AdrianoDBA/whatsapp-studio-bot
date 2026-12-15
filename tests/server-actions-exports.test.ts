@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -19,7 +19,10 @@ function getFiles(dir: string): string[] {
 
 describe("Arquivos com 'use server' exportam apenas funções assíncronas", () => {
   it("nenhum arquivo 'use server' exporta objetos, constantes ou funções síncronas", () => {
-    const files = [...getFiles(join(process.cwd(), "lib")), ...getFiles(join(process.cwd(), "app"))];
+    const files = [
+      ...getFiles(join(process.cwd(), "lib")),
+      ...getFiles(join(process.cwd(), "app")),
+    ];
     const invalidExports: string[] = [];
 
     for (const file of files) {
@@ -31,7 +34,8 @@ describe("Arquivos com 'use server' exportam apenas funções assíncronas", () 
           if (trimmed.startsWith("export ")) {
             // Permite 'export async function' e declarações puras de tipo 'export type' / 'export interface'
             const isAsyncFn = /^export\s+async\s+function\s+/.test(trimmed);
-            const isTypeOnly = /^export\s+type\s+/.test(trimmed) || /^export\s+interface\s+/.test(trimmed);
+            const isTypeOnly =
+              /^export\s+type\s+/.test(trimmed) || /^export\s+interface\s+/.test(trimmed);
             if (!isAsyncFn && !isTypeOnly) {
               invalidExports.push(`${file}:${index + 1} -> ${trimmed}`);
             }

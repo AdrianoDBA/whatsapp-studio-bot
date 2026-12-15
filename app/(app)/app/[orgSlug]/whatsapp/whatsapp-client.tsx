@@ -14,6 +14,7 @@ import {
   SmartphoneIcon,
   Trash2Icon,
 } from "lucide-react";
+import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -690,13 +691,16 @@ export function WhatsAppClient({
               {activeQr ? (
                 <>
                   <div className="bg-white p-3 rounded-lg border shadow-sm">
-                    <img
+                    <Image
                       src={
                         activeQr.startsWith("data:")
                           ? activeQr
                           : `data:image/png;base64,${activeQr}`
                       }
                       alt="QR Code WhatsApp"
+                      width={208}
+                      height={208}
+                      unoptimized
                       className="w-52 h-52 object-contain"
                     />
                   </div>

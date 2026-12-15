@@ -99,6 +99,21 @@ const nextConfig: NextConfig = {
       "./node_modules/onnxruntime-common/dist/**/*",
     ],
   },
+  outputFileTracingExcludes: {
+    "/**": [
+      "./whatsapp-gateway/**",
+      "./backups/**",
+      "./logs/**",
+      "./uploads/**",
+      "./legacy_python/**",
+      "./frontend/**",
+      "./data/**",
+      "./docs/**",
+      "./tests/**",
+      "./.cache/**",
+      "./scripts/**",
+    ],
+  },
   images: {
     remotePatterns: [
       { protocol: "https", hostname: "**.supabase.co" },

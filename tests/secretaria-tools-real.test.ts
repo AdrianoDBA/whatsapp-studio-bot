@@ -5,12 +5,27 @@ import { consultarDisponibilidade } from "@/lib/agents/tools/consultar-disponibi
 import { reservarHorario } from "@/lib/agents/tools/reservar-horario";
 import { solicitarHumano } from "@/lib/agents/tools/solicitar-humano";
 
-function createQueryChain(rows: any[], singleRow?: any) {
-  const res = { data: singleRow !== undefined ? singleRow : rows, error: null };
-  const chain: any = {
+type RowRecord = Record<string, unknown>;
+type QueryResponse = { data: RowRecord[] | RowRecord | null; error: null };
+
+interface MockQueryChain extends PromiseLike<QueryResponse> {
+  select: () => MockQueryChain;
+  insert: (v: RowRecord) => MockQueryChain;
+  update: () => MockQueryChain;
+  delete: () => MockQueryChain;
+  eq: () => MockQueryChain;
+  in: () => MockQueryChain;
+  order: () => MockQueryChain;
+  limit: () => MockQueryChain;
+  single: () => Promise<{ data: RowRecord | null; error: null }>;
+}
+
+function createQueryChain(rows: RowRecord[], singleRow?: RowRecord): MockQueryChain {
+  const res: QueryResponse = { data: singleRow !== undefined ? singleRow : rows, error: null };
+  const chain: MockQueryChain = {
     select: () => chain,
-    insert: (v: any) => {
-      const inserted = { id: "new-id-1", ...v };
+    insert: (v) => {
+      const inserted: RowRecord = { id: "new-id-1", ...v };
       return createQueryChain([inserted], inserted);
     },
     update: () => chain,
@@ -19,14 +34,17 @@ function createQueryChain(rows: any[], singleRow?: any) {
     in: () => chain,
     order: () => chain,
     limit: () => chain,
-    single: async () => ({ data: singleRow !== undefined ? singleRow : rows[0] ?? null, error: null }),
+    single: async () => ({
+      data: singleRow !== undefined ? singleRow : (rows[0] ?? null),
+      error: null,
+    }),
     // biome-ignore lint/suspicious/noThenProperty: imita o PostgREST
-    then: (resolve: (val: any) => void) => Promise.resolve(res).then(resolve),
+    then: (onfulfilled, onrejected) => Promise.resolve(res).then(onfulfilled, onrejected),
   };
   return chain;
 }
 
-function mockToolContext(tableData: Record<string, any[]>): ToolContext {
+function mockToolContext(tableData: Record<string, RowRecord[]>): ToolContext {
   return {
     organizationId: "11111111-1111-4111-8111-111111111111",
     organizationSlug: "clinica-demo",
@@ -58,13 +76,24 @@ describe("Ferramentas Reais da Secretária", () => {
   it("consultarDisponibilidade remove horários já reservados na data", async () => {
     const ctx = mockToolContext({
       availability_rules: [
-        { day_of_week: 1, is_active: true, start_time: "09:00:00", end_time: "12:00:00", slot_duration_minutes: 60 },
+        {
+          day_of_week: 1,
+          is_active: true,
+          start_time: "09:00:00",
+          end_time: "12:00:00",
+          slot_duration_minutes: 60,
+        },
       ],
-      appointments: [{ scheduled_date: "2026-11-30", scheduled_time: "10:00:00", status: "confirmed" }],
+      appointments: [
+        { scheduled_date: "2026-11-30", scheduled_time: "10:00:00", status: "confirmed" },
+      ],
     });
 
     // 2026-11-30 é segunda-feira (day_of_week = 1)
-    const out = (await consultarDisponibilidade.run({ data: "2026-11-30" }, ctx)) as any;
+    const out = (await consultarDisponibilidade.run({ data: "2026-11-30" }, ctx)) as Record<
+      string,
+      unknown
+    >;
     expect(out.status).toBe("disponivel");
     expect(out.horarios_livres).toContain("2026-11-30 às 09:00");
     expect(out.horarios_livres).not.toContain("2026-11-30 às 10:00");
@@ -74,13 +103,22 @@ describe("Ferramentas Reais da Secretária", () => {
   it("consultarDisponibilidade ignora datas bloqueadas em blocked_dates", async () => {
     const ctx = mockToolContext({
       availability_rules: [
-        { day_of_week: 1, is_active: true, start_time: "09:00:00", end_time: "12:00:00", slot_duration_minutes: 60 },
+        {
+          day_of_week: 1,
+          is_active: true,
+          start_time: "09:00:00",
+          end_time: "12:00:00",
+          slot_duration_minutes: 60,
+        },
       ],
       blocked_dates: [{ blocked_date: "2026-11-30", reason: "Feriado Local" }],
       appointments: [],
     });
 
-    const out = (await consultarDisponibilidade.run({ data: "2026-11-30" }, ctx)) as any;
+    const out = (await consultarDisponibilidade.run({ data: "2026-11-30" }, ctx)) as Record<
+      string,
+      unknown
+    >;
     expect(out.status).toBe("lotado");
     expect(out.horarios_livres).toEqual([]);
     expect(out.motivo_bloqueio).toBe("Feriado Local");
@@ -88,7 +126,9 @@ describe("Ferramentas Reais da Secretária", () => {
 
   it("reservarHorario impede conflito quando horário já existe", async () => {
     const ctx = mockToolContext({
-      appointments: [{ scheduled_date: "2026-11-30", scheduled_time: "14:00:00", status: "confirmed" }],
+      appointments: [
+        { scheduled_date: "2026-11-30", scheduled_time: "14:00:00", status: "confirmed" },
+      ],
     });
 
     const out = (await reservarHorario.run(
@@ -99,7 +139,7 @@ describe("Ferramentas Reais da Secretária", () => {
         horario: "14:00",
       },
       ctx,
-    )) as any;
+    )) as Record<string, unknown>;
 
     expect(out.erro).toContain("já foi reservado");
   });
@@ -115,7 +155,7 @@ describe("Ferramentas Reais da Secretária", () => {
     const out = (await calcularOrcamento.run(
       { servico_principal: "Gestante", itens_adicionais: ["Foto Extra"] },
       ctx,
-    )) as any;
+    )) as Record<string, unknown>;
 
     expect(out.status).toBe("calculado");
     expect(out.total_centavos).toBe(47500);
@@ -124,15 +164,32 @@ describe("Ferramentas Reais da Secretária", () => {
   it("calcularOrcamento lista todo o catálogo quando chamado sem serviço específico ou com 'todos'", async () => {
     const ctx = mockToolContext({
       service_items: [
-        { name: "LLM Personal (Avaliação)", description: "Avaliação sob medida", price_cents: 50000, duration_minutes: 60, is_addon: false, is_active: true },
-        { name: "SaaS (Avaliação)", description: null, price_cents: 65000, duration_minutes: 60, is_addon: false, is_active: true },
+        {
+          name: "LLM Personal (Avaliação)",
+          description: "Avaliação sob medida",
+          price_cents: 50000,
+          duration_minutes: 60,
+          is_addon: false,
+          is_active: true,
+        },
+        {
+          name: "SaaS (Avaliação)",
+          description: null,
+          price_cents: 65000,
+          duration_minutes: 60,
+          is_addon: false,
+          is_active: true,
+        },
       ],
     });
 
-    const out = (await calcularOrcamento.run({ servico_principal: "todos" }, ctx)) as any;
+    const out = (await calcularOrcamento.run({ servico_principal: "todos" }, ctx)) as {
+      status: string;
+      itens_disponiveis: Array<{ nome: string }>;
+    };
     expect(out.status).toBe("catalogo_listado");
     expect(out.itens_disponiveis).toHaveLength(2);
-    expect(out.itens_disponiveis[0].nome).toBe("LLM Personal (Avaliação)");
+    expect(out.itens_disponiveis[0]?.nome).toBe("LLM Personal (Avaliação)");
   });
 
   it("reservarHorario aceita reserva mesmo sem telefone explícito no argumento", async () => {
@@ -146,7 +203,7 @@ describe("Ferramentas Reais da Secretária", () => {
         servico: "LLM Personal (Avaliação)",
       },
       ctx,
-    )) as any;
+    )) as Record<string, unknown>;
 
     expect(out.sucesso).toBe(true);
     expect(out.protocolo).toMatch(/^AG-/);
@@ -162,7 +219,7 @@ describe("Ferramentas Reais da Secretária", () => {
         nome_cliente: "Maria",
       },
       ctx,
-    )) as any;
+    )) as Record<string, unknown>;
 
     expect(out.status).toBe("transferido");
     expect(out.bot_pausado_para_contato).toBe(true);

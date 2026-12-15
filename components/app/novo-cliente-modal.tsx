@@ -1,20 +1,20 @@
 "use client";
 
 import {
+  BotIcon,
+  Building2Icon,
   CheckIcon,
   CopyIcon,
   ExternalLinkIcon,
+  MailIcon,
   MessageSquareIcon,
+  PhoneIcon,
   PlusIcon,
   SparklesIcon,
   UserPlusIcon,
-  Building2Icon,
-  MailIcon,
-  BotIcon,
-  PhoneIcon,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
+import { type ReactElement, useState, useTransition } from "react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -31,10 +31,10 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { criarNovoClienteAction } from "@/lib/orgs/novo-cliente-actions";
 import type { CriarNovoClienteOutput } from "@/lib/orgs/novo-cliente-schema";
-import { TONE_OPTIONS, type SecretaryTone } from "@/lib/whatsapp/secretary-prompt";
+import { type SecretaryTone, TONE_OPTIONS } from "@/lib/whatsapp/secretary-prompt";
 
 type Props = {
-  trigger?: React.ReactNode;
+  trigger?: ReactElement;
   variant?: "header" | "dropdown" | "button";
 };
 
@@ -158,7 +158,7 @@ export function NovoClienteModal({ trigger, variant = "button" }: Props) {
       <DialogTrigger
         render={
           trigger ? (
-            (trigger as any)
+            trigger
           ) : variant === "header" ? (
             <Button
               size="sm"
@@ -194,9 +194,12 @@ export function NovoClienteModal({ trigger, variant = "button" }: Props) {
                   <UserPlusIcon className="h-5 w-5" />
                 </div>
                 <div>
-                  <DialogTitle className="text-lg font-semibold">Novo Cliente (Entrega VIP)</DialogTitle>
+                  <DialogTitle className="text-lg font-semibold">
+                    Novo Cliente (Entrega VIP)
+                  </DialogTitle>
                   <DialogDescription className="text-xs">
-                    Crie o ambiente exclusivo do cliente e gere o link para ele ativar no WhatsApp em 1 clique.
+                    Crie o ambiente exclusivo do cliente e gere o link para ele ativar no WhatsApp
+                    em 1 clique.
                   </DialogDescription>
                 </div>
               </div>
@@ -205,7 +208,10 @@ export function NovoClienteModal({ trigger, variant = "button" }: Props) {
             <div className="space-y-3.5 pt-1">
               {/* Nome da Empresa */}
               <div className="space-y-1">
-                <Label htmlFor="empresaNome" className="text-xs font-medium flex items-center gap-1.5">
+                <Label
+                  htmlFor="empresaNome"
+                  className="text-xs font-medium flex items-center gap-1.5"
+                >
                   <Building2Icon className="h-3.5 w-3.5 text-muted-foreground" />
                   Nome da Empresa ou Negócio <span className="text-destructive">*</span>
                 </Label>
@@ -222,7 +228,10 @@ export function NovoClienteModal({ trigger, variant = "button" }: Props) {
 
               {/* Email do Cliente */}
               <div className="space-y-1">
-                <Label htmlFor="clienteEmail" className="text-xs font-medium flex items-center gap-1.5">
+                <Label
+                  htmlFor="clienteEmail"
+                  className="text-xs font-medium flex items-center gap-1.5"
+                >
                   <MailIcon className="h-3.5 w-3.5 text-muted-foreground" />
                   E-mail do Cliente (Login Admin) <span className="text-destructive">*</span>
                 </Label>
@@ -241,7 +250,10 @@ export function NovoClienteModal({ trigger, variant = "button" }: Props) {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {/* Nome da Secretária */}
                 <div className="space-y-1">
-                  <Label htmlFor="assistenteNome" className="text-xs font-medium flex items-center gap-1.5">
+                  <Label
+                    htmlFor="assistenteNome"
+                    className="text-xs font-medium flex items-center gap-1.5"
+                  >
                     <BotIcon className="h-3.5 w-3.5 text-muted-foreground" />
                     Nome da Secretária (IA)
                   </Label>
@@ -257,7 +269,10 @@ export function NovoClienteModal({ trigger, variant = "button" }: Props) {
 
                 {/* WhatsApp do Cliente */}
                 <div className="space-y-1">
-                  <Label htmlFor="telefone" className="text-xs font-medium flex items-center gap-1.5">
+                  <Label
+                    htmlFor="telefone"
+                    className="text-xs font-medium flex items-center gap-1.5"
+                  >
                     <PhoneIcon className="h-3.5 w-3.5 text-muted-foreground" />
                     WhatsApp do Cliente (Opcional)
                   </Label>
@@ -358,12 +373,16 @@ export function NovoClienteModal({ trigger, variant = "button" }: Props) {
                 <div>
                   <DialogTitle className="text-lg font-semibold flex items-center gap-2">
                     <span>Ambiente Pronto! 🎉</span>
-                    <Badge variant="outline" className="text-[10px] bg-emerald-500/10 text-emerald-600 border-emerald-500/30">
+                    <Badge
+                      variant="outline"
+                      className="text-[10px] bg-emerald-500/10 text-emerald-600 border-emerald-500/30"
+                    >
                       Pronto para envio
                     </Badge>
                   </DialogTitle>
                   <DialogDescription className="text-xs">
-                    O workspace <strong>{resultado.orgName}</strong> (/{resultado.orgSlug}) foi criado com sucesso.
+                    O workspace <strong>{resultado.orgName}</strong> (/{resultado.orgSlug}) foi
+                    criado com sucesso.
                   </DialogDescription>
                 </div>
               </div>
@@ -389,7 +408,11 @@ export function NovoClienteModal({ trigger, variant = "button" }: Props) {
                   onClick={copiarLink}
                   className="h-8 gap-1 shrink-0"
                 >
-                  {linkCopiado ? <CheckIcon className="h-3.5 w-3.5" /> : <CopyIcon className="h-3.5 w-3.5" />}
+                  {linkCopiado ? (
+                    <CheckIcon className="h-3.5 w-3.5" />
+                  ) : (
+                    <CopyIcon className="h-3.5 w-3.5" />
+                  )}
                   <span>{linkCopiado ? "Copiado!" : "Copiar"}</span>
                 </Button>
               </div>
@@ -402,7 +425,9 @@ export function NovoClienteModal({ trigger, variant = "button" }: Props) {
                   <MessageSquareIcon className="h-3.5 w-3.5" />
                   Mensagem Pronta para WhatsApp (Editável):
                 </Label>
-                <span className="text-[10px] text-muted-foreground">Você pode ajustar antes de enviar</span>
+                <span className="text-[10px] text-muted-foreground">
+                  Você pode ajustar antes de enviar
+                </span>
               </div>
 
               <Textarea
@@ -419,7 +444,11 @@ export function NovoClienteModal({ trigger, variant = "button" }: Props) {
                   onClick={copiarMensagem}
                   className="h-8 gap-1.5 text-xs"
                 >
-                  {msgCopiada ? <CheckIcon className="h-3.5 w-3.5" /> : <CopyIcon className="h-3.5 w-3.5" />}
+                  {msgCopiada ? (
+                    <CheckIcon className="h-3.5 w-3.5" />
+                  ) : (
+                    <CopyIcon className="h-3.5 w-3.5" />
+                  )}
                   <span>{msgCopiada ? "Mensagem Copiada!" : "Copiar Mensagem WhatsApp"}</span>
                 </Button>
 
@@ -442,7 +471,12 @@ export function NovoClienteModal({ trigger, variant = "button" }: Props) {
               </Button>
 
               <div className="flex items-center gap-2">
-                <Button variant="outline" size="sm" onClick={() => setOpen(false)} className="text-xs">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setOpen(false)}
+                  className="text-xs"
+                >
                   Fechar
                 </Button>
                 <Button size="sm" onClick={navegarAteWorkspace} className="gap-1.5 text-xs">

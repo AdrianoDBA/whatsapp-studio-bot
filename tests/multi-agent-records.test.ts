@@ -5,49 +5,68 @@ import { reservarHorario } from "@/lib/agents/tools/reservar-horario";
 import { salvarRegistro } from "@/lib/agents/tools/salvar-registro";
 import { transferirAgente } from "@/lib/agents/tools/transferir-agente";
 
+type RowRecord = Record<string, unknown>;
+type QueryResponse = { data: RowRecord[] | RowRecord | null; error: null };
+
+interface MockQueryChain extends PromiseLike<QueryResponse> {
+  select: () => MockQueryChain;
+  insert: (v: RowRecord) => MockQueryChain;
+  update: (v: RowRecord) => MockQueryChain;
+  delete: () => MockQueryChain;
+  eq: (col: string, val: unknown) => MockQueryChain;
+  in: () => MockQueryChain;
+  order: () => MockQueryChain;
+  limit: (n: number) => MockQueryChain;
+  single: () => Promise<{ data: RowRecord | null; error: null }>;
+}
+
 function createQueryChain(
-  rows: any[],
-  options?: { singleRow?: any; onInsert?: (val: any) => void; onUpdate?: (val: any) => void },
-) {
-  const res = {
+  rows: RowRecord[],
+  options?: {
+    singleRow?: RowRecord;
+    onInsert?: (val: RowRecord) => void;
+    onUpdate?: (val: RowRecord) => void;
+  },
+): MockQueryChain {
+  const res: QueryResponse = {
     data: options?.singleRow !== undefined ? options.singleRow : rows,
     error: null,
   };
-  const chain: any = {
+  const chain: MockQueryChain = {
     select: () => chain,
-    insert: (v: any) => {
+    insert: (v) => {
       options?.onInsert?.(v);
-      const inserted = { id: "new-record-1", ...v };
+      const inserted: RowRecord = { id: "new-record-1", ...v };
       return createQueryChain([inserted], { singleRow: inserted });
     },
-    update: (v: any) => {
+    update: (v) => {
       options?.onUpdate?.(v);
       return chain;
     },
     delete: () => chain,
-    eq: (col: string, val: any) => {
+    eq: (col, val) => {
       if (options?.singleRow !== undefined) return chain;
       const filtered = rows.filter((r) => r?.[col] === val);
       return createQueryChain(filtered, options);
     },
     in: () => chain,
     order: () => chain,
-    limit: (n: number) => createQueryChain(rows.slice(0, n), options),
+    limit: (n) => createQueryChain(rows.slice(0, n), options),
     single: async () => ({
       data: options?.singleRow !== undefined ? options.singleRow : (rows[0] ?? null),
       error: null,
     }),
     // biome-ignore lint/suspicious/noThenProperty: mimics PostgREST PromiseLike builder
-    then: (resolve: (val: any) => void) => Promise.resolve(res).then(resolve),
+    then: (onfulfilled, onrejected) => Promise.resolve(res).then(onfulfilled, onrejected),
   };
   return chain;
 }
 
 function mockToolContext(
-  tableData: Record<string, any[]>,
+  tableData: Record<string, RowRecord[]>,
   hooks?: {
-    onInsert?: Record<string, (val: any) => void>;
-    onUpdate?: Record<string, (val: any) => void>;
+    onInsert?: Record<string, (val: RowRecord) => void>;
+    onUpdate?: Record<string, (val: RowRecord) => void>;
   },
 ): ToolContext {
   return {
@@ -83,7 +102,7 @@ function mockToolContext(
 
 describe("Ferramentas Universais e Multi-Agente", () => {
   it("salvarRegistro grava informações estruturadas arbitrárias vinculadas ao agente", async () => {
-    let insertedRow: any = null;
+    let insertedRow: RowRecord | null = null;
     const ctx = mockToolContext(
       {
         agents: [{ id: "agent-sec-1", slug: "atendimento", name: "Secretária", status: "active" }],
@@ -109,7 +128,7 @@ describe("Ferramentas Universais e Multi-Agente", () => {
         data_limite: "2026-12-05",
       },
       ctx,
-    )) as any;
+    )) as Record<string, unknown>;
 
     expect(out.sucesso).toBe(true);
     expect(out.tipo).toBe("ficha");
@@ -155,13 +174,16 @@ describe("Ferramentas Universais e Multi-Agente", () => {
       ],
     });
 
-    const out = (await consultarRegistros.run({ tipo: "ticket", busca: "SUP-991" }, ctx)) as any;
+    const out = (await consultarRegistros.run({ tipo: "ticket", busca: "SUP-991" }, ctx)) as {
+      total: number;
+      registros: Array<{ id: string }>;
+    };
     expect(out.total).toBe(1);
-    expect(out.registros[0].id).toBe("rec-1");
+    expect(out.registros[0]?.id).toBe("rec-1");
   });
 
   it("transferirAgente atualiza active_agent_id quando o agente destino está ativo", async () => {
-    let updatedConv: any = null;
+    const captured: { updatedConv?: RowRecord } = {};
     const ctx = mockToolContext(
       {
         agents: [
@@ -175,7 +197,7 @@ describe("Ferramentas Universais e Multi-Agente", () => {
       {
         onUpdate: {
           whatsapp_conversations: (v) => {
-            updatedConv = v;
+            captured.updatedConv = v;
           },
         },
       },
@@ -189,12 +211,12 @@ describe("Ferramentas Universais e Multi-Agente", () => {
         resumo_contexto: "Quer 10 licenças",
       },
       ctx,
-    )) as any;
+    )) as Record<string, unknown>;
 
     expect(out.sucesso).toBe(true);
     expect(out.agente_slug).toBe("comercial");
-    expect(updatedConv.active_agent_id).toBe("ag-2");
-    expect(updatedConv.lead_notes).toContain("comercial");
+    expect(captured.updatedConv?.active_agent_id).toBe("ag-2");
+    expect(captured.updatedConv?.lead_notes).toContain("comercial");
   });
 
   it("transferirAgente retorna erro amigável com slugs disponíveis se destino não existir", async () => {
@@ -212,13 +234,13 @@ describe("Ferramentas Universais e Multi-Agente", () => {
         motivo: "Teste",
       },
       ctx,
-    )) as any;
+    )) as Record<string, unknown>;
 
     expect(out.erro).toContain("suporte (Suporte Técnico)");
   });
 
   it("reservarHorario salva categoria, dados_extras e agent_id na agenda universal", async () => {
-    let insertedApt: any = null;
+    let insertedApt: RowRecord | null = null;
     const ctx = mockToolContext(
       {
         agents: [{ id: "ag-sup", slug: "atendimento", name: "Atendimento", status: "active" }],
@@ -245,7 +267,7 @@ describe("Ferramentas Universais e Multi-Agente", () => {
         dados_extras: { equipamento: "MacBook Pro", urgente: true },
       },
       ctx,
-    )) as any;
+    )) as Record<string, unknown>;
 
     expect(out.sucesso).toBe(true);
     expect(out.categoria).toBe("avaliacao");

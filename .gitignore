@@ -73,3 +73,6 @@ whatsapp-gateway/auth_session/
 backups/
 .cache/
 .atendeai-license.json
+qrcode_whatsapp.png
+security_loops.log
+render_deploy.html

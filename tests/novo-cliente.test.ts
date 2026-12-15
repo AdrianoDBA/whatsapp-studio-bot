@@ -53,10 +53,10 @@ describe("Novo Cliente Action Schema", () => {
   });
 
   it("rejeita tom inválido", () => {
-    const dados = {
+    const dados: Record<string, unknown> = {
       empresaNome: "Estúdio Alpha",
       clienteEmail: "alpha@estudio.com",
-      tom: "tom_inexistente" as any,
+      tom: "tom_inexistente",
     };
 
     const parsed = criarNovoClienteSchema.safeParse(dados);
