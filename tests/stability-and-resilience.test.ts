@@ -207,10 +207,15 @@ describe("Estabilidade e Resiliência E2E", () => {
     });
 
     it("usa makeCacheableSignalKeyStore, auto-heal Bad MAC e reset-e2e-sessions no gateway", () => {
-      const gw = fs.readFileSync(
-        path.join(process.cwd(), "whatsapp-gateway", "gateway.js"),
-        "utf8",
-      );
+      const gwDir = path.join(process.cwd(), "whatsapp-gateway");
+      const libDir = path.join(gwDir, "lib");
+      const libFiles = fs.existsSync(libDir)
+        ? fs
+            .readdirSync(libDir)
+            .filter((f) => f.endsWith(".js"))
+            .map((f) => fs.readFileSync(path.join(libDir, f), "utf8"))
+        : [];
+      const gw = [fs.readFileSync(path.join(gwDir, "gateway.js"), "utf8"), ...libFiles].join("\n");
       expect(gw).toContain("makeCacheableSignalKeyStore");
       expect(gw).toContain("clearCorruptedSignalSessionsForSender");
       expect(gw).toContain("/session/:id/reset-e2e-sessions");

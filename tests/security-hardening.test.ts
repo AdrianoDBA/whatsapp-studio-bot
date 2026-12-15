@@ -159,7 +159,15 @@ describe("Segurança, Gateway Auth, Inbox e Blindagem SSRF", () => {
   });
 
   it("hardening completo presente em whatsapp-gateway/gateway.js", () => {
-    const gw = fs.readFileSync(path.join(process.cwd(), "whatsapp-gateway", "gateway.js"), "utf8");
+    const gwDir = path.join(process.cwd(), "whatsapp-gateway");
+    const libDir = path.join(gwDir, "lib");
+    const libFiles = fs.existsSync(libDir)
+      ? fs
+          .readdirSync(libDir)
+          .filter((f) => f.endsWith(".js"))
+          .map((f) => fs.readFileSync(path.join(libDir, f), "utf8"))
+      : [];
+    const gw = [fs.readFileSync(path.join(gwDir, "gateway.js"), "utf8"), ...libFiles].join("\n");
     expect(gw).toContain('app.disable("x-powered-by")');
     expect(gw).toContain("requireGatewayAuth");
     expect(gw).toContain("isValidSessionId");
