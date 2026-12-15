@@ -875,11 +875,13 @@ export async function POST(req: Request) {
         }
 
         if (conversation.bot_paused) {
+          const isStaleSelfChatTakeover =
+            isSelfChat && conversation.pause_reason === "human_takeover";
           const pauseExpired =
             Boolean(conversation.bot_paused_until) &&
             new Date(conversation.bot_paused_until as string).getTime() <= Date.now();
 
-          if (pauseExpired) {
+          if (pauseExpired || isStaleSelfChatTakeover) {
             await pool.query(
               `UPDATE public.whatsapp_conversations
                SET bot_paused = false,
@@ -894,7 +896,7 @@ export async function POST(req: Request) {
             conversation.bot_paused_until = null;
             conversation.pause_reason = null;
             console.log(
-              `[webhook/whatsapp] Pausa temporária expirada: bot reativado automaticamente para ${contactPhone} (org=${org.id}).`,
+              `[webhook/whatsapp] ${isStaleSelfChatTakeover ? "Auto-conversa do dono liberada de human_takeover" : "Pausa temporária expirada"}: bot reativado automaticamente para ${contactPhone} (org=${org.id}).`,
             );
           } else {
             console.log(
@@ -1099,7 +1101,7 @@ export async function POST(req: Request) {
                     [org.id],
                   ),
               innerPool.query(
-                `SELECT bot_paused, bot_paused_until, last_loop_alert_at, active_agent_id, active_agent_assigned_at, handoff_summary, lead_notes, instance_id
+                `SELECT bot_paused, bot_paused_until, pause_reason, last_loop_alert_at, active_agent_id, active_agent_assigned_at, handoff_summary, lead_notes, instance_id
                  FROM public.whatsapp_conversations WHERE id = $1 LIMIT 1`,
                 [conversation.id],
               ),
@@ -1118,6 +1120,7 @@ export async function POST(req: Request) {
               | {
                   bot_paused: boolean;
                   bot_paused_until: string | null;
+                  pause_reason: string | null;
                   last_loop_alert_at: string | null;
                   active_agent_id: string | null;
                   active_agent_assigned_at: string | null;
@@ -1131,6 +1134,7 @@ export async function POST(req: Request) {
 
             const isStillPaused =
               Boolean(currentConv?.bot_paused) &&
+              !(isSelfChat && currentConv?.pause_reason === "human_takeover") &&
               !(
                 currentConv?.bot_paused_until &&
                 new Date(currentConv.bot_paused_until).getTime() <= Date.now()

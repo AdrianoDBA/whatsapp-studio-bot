@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import type { z } from "zod";
 import type { ActionResult } from "@/lib/action-result";
+import { runAgent } from "@/lib/agents/engine";
 import { requireOrgMember } from "@/lib/auth/guards";
 import { systemPool } from "@/lib/automation/pg";
 import {
@@ -12,6 +13,7 @@ import {
 import { type CommandLevel, isRemoteWhatsAppCommandsEnabled } from "@/lib/computer/mac-commands";
 import { logError } from "@/lib/logger";
 import { createClient } from "@/lib/supabase/server";
+import { isOwnerSelfChatConversation, shouldAutoPauseOnManualInboxReply } from "./bot-guard";
 import {
   alternarPausaContatoSchema,
   atualizarLeadCrmSchema,
@@ -22,6 +24,8 @@ import {
   trocarAgenteConversaSchema,
 } from "./conversations-schema";
 import { cancelarDebounceWhatsApp } from "./debounce";
+import { processarComandoDonoSelfChat } from "./owner-chat-commands";
+import { formatAgentSignature } from "./routing";
 import { enviarMensagemWhatsApp } from "./send";
 
 export async function alternarPausaContatoAction(
@@ -102,21 +106,36 @@ export async function resolverTransbordoAction(
   }
 }
 
+type InboxAiReplyPayload = {
+  id: string;
+  content: string;
+  agentId: string | null;
+  agentName: string | null;
+  agentRunId: string | null;
+  createdAt: string;
+};
+
 export async function enviarMensagemManualAction(
   input: z.infer<typeof enviarMensagemManualSchema>,
-): Promise<ActionResult<{ messageId: string }>> {
+): Promise<
+  ActionResult<{
+    messageId: string;
+    botPaused: boolean;
+    aiReply: InboxAiReplyPayload | null;
+  }>
+> {
   try {
     const parsed = enviarMensagemManualSchema.safeParse(input);
     if (!parsed.success) {
       return { ok: false, error: parsed.error.issues[0]?.message ?? "Mensagem inválida." };
     }
 
-    const { org } = await requireOrgMember({ orgSlug: parsed.data.orgSlug });
+    const { user, org, role } = await requireOrgMember({ orgSlug: parsed.data.orgSlug });
     const supabase = await createClient();
 
     const { data: conv, error: convErr } = await supabase
       .from("whatsapp_conversations")
-      .select("id, contact_jid, contact_phone, instance_id")
+      .select("id, contact_jid, contact_phone, contact_name, instance_id, active_agent_id")
       .eq("id", parsed.data.conversationId)
       .eq("organization_id", org.id)
       .maybeSingle();
@@ -125,18 +144,55 @@ export async function enviarMensagemManualAction(
       return { ok: false, error: "Conversa não encontrada neste workspace." };
     }
 
+    const pool = systemPool();
+    const instRes = conv.instance_id
+      ? await pool.query<{
+          id: string;
+          phone_number: string | null;
+          owner_notify_phone: string | null;
+          agent_id: string | null;
+          human_takeover_pause_minutes: number | null;
+        }>(
+          `SELECT id, phone_number, owner_notify_phone, agent_id, human_takeover_pause_minutes
+           FROM public.whatsapp_instances
+           WHERE id = $1 AND organization_id = $2
+           LIMIT 1`,
+          [conv.instance_id, org.id],
+        )
+      : await pool.query<{
+          id: string;
+          phone_number: string | null;
+          owner_notify_phone: string | null;
+          agent_id: string | null;
+          human_takeover_pause_minutes: number | null;
+        }>(
+          `SELECT id, phone_number, owner_notify_phone, agent_id, human_takeover_pause_minutes
+           FROM public.whatsapp_instances
+           WHERE organization_id = $1
+           ORDER BY created_at ASC
+           LIMIT 1`,
+          [org.id],
+        );
+    const inst = instRes.rows[0];
+
+    const isSelfChatConv = isOwnerSelfChatConversation({
+      contactPhone: conv.contact_phone,
+      contactJid: conv.contact_jid,
+      instancePhone: inst?.phone_number,
+      ownerNotifyPhone: inst?.owner_notify_phone,
+    });
+
     const sent = await enviarMensagemWhatsApp({
       organizationId: org.id,
       to: conv.contact_jid || conv.contact_phone,
       text: parsed.data.mensagem,
-      instanceId: conv.instance_id ?? undefined,
+      instanceId: conv.instance_id ?? inst?.id ?? undefined,
     });
 
     if (!sent.ok) {
       return { ok: false, error: sent.error };
     }
 
-    const pool = systemPool();
     const msgRes = await pool.query(
       `INSERT INTO public.whatsapp_messages (
          organization_id, conversation_id, direction, sender_type, content, provider_msg_id
@@ -146,23 +202,23 @@ export async function enviarMensagemManualAction(
       [org.id, conv.id, parsed.data.mensagem, sent.messageId ?? null],
     );
 
-    const shouldPauseBot = parsed.data.pausarBot === true;
+    const shouldPauseBot = shouldAutoPauseOnManualInboxReply({
+      contactPhone: conv.contact_phone,
+      contactJid: conv.contact_jid,
+      instancePhone: inst?.phone_number,
+      ownerNotifyPhone: inst?.owner_notify_phone,
+      pausarBot: parsed.data.pausarBot,
+    });
 
     let pausedUntilIso: string | null = null;
     let pauseDetail: string | null = null;
     if (shouldPauseBot) {
       cancelarDebounceWhatsApp(`${org.id}:${conv.contact_phone}`);
-      let pauseMinutes = 120;
-      if (conv.instance_id) {
-        const instRes = await pool.query<{ human_takeover_pause_minutes: number | null }>(
-          `SELECT human_takeover_pause_minutes FROM public.whatsapp_instances WHERE id = $1 AND organization_id = $2 LIMIT 1`,
-          [conv.instance_id, org.id],
-        );
-        const rawMin = instRes.rows[0]?.human_takeover_pause_minutes;
-        if (typeof rawMin === "number" && Number.isFinite(rawMin)) {
-          pauseMinutes = Math.min(10080, Math.max(0, Math.trunc(rawMin)));
-        }
-      }
+      const rawMin = inst?.human_takeover_pause_minutes;
+      const pauseMinutes =
+        typeof rawMin === "number" && Number.isFinite(rawMin)
+          ? Math.min(10080, Math.max(0, Math.trunc(rawMin)))
+          : 120;
       pausedUntilIso =
         pauseMinutes > 0 ? new Date(Date.now() + pauseMinutes * 60_000).toISOString() : null;
       pauseDetail =
@@ -175,17 +231,41 @@ export async function enviarMensagemManualAction(
       `UPDATE public.whatsapp_conversations
        SET last_message_at = now(),
            last_message_preview = $1,
-           bot_paused = CASE WHEN $2 THEN true ELSE bot_paused END,
-           bot_paused_until = CASE WHEN $2 THEN $3 ELSE bot_paused_until END,
-           pause_reason = CASE WHEN $2 THEN 'human_takeover' ELSE pause_reason END,
-           pause_detail = CASE WHEN $2 THEN $4 ELSE pause_detail END,
+           bot_paused = CASE
+             WHEN $2 THEN true
+             WHEN $6 AND pause_reason = 'human_takeover' THEN false
+             ELSE bot_paused
+           END,
+           bot_paused_until = CASE
+             WHEN $2 THEN $3
+             WHEN $6 AND pause_reason = 'human_takeover' THEN NULL
+             ELSE bot_paused_until
+           END,
+           pause_reason = CASE
+             WHEN $2 THEN 'human_takeover'
+             WHEN $6 AND pause_reason = 'human_takeover' THEN NULL
+             ELSE pause_reason
+           END,
+           pause_detail = CASE
+             WHEN $2 THEN $4
+             WHEN $6 AND pause_reason = 'human_takeover' THEN NULL
+             ELSE pause_detail
+           END,
            handoff_status = CASE WHEN $2 AND handoff_status = 'requested' THEN 'in_progress' ELSE handoff_status END,
            unread_count = 0,
            updated_at = now()
        WHERE id = $5`,
-      [parsed.data.mensagem.slice(0, 200), shouldPauseBot, pausedUntilIso, pauseDetail, conv.id],
+      [
+        parsed.data.mensagem.slice(0, 200),
+        shouldPauseBot,
+        pausedUntilIso,
+        pauseDetail,
+        conv.id,
+        isSelfChatConv,
+      ],
     );
 
+    let aiReply: InboxAiReplyPayload | null = null;
     const targetJid = conv.contact_jid || "";
     const parsedSlash = parseGroupSlashCommand(parsed.data.mensagem);
     if (targetJid.endsWith("@g.us") && parsedSlash) {
@@ -233,14 +313,22 @@ export async function enviarMensagemManualAction(
             organizationId: org.id,
             to: targetJid,
             text: replyText,
-            instanceId: conv.instance_id ?? undefined,
+            instanceId: conv.instance_id ?? inst?.id ?? undefined,
           });
-          await pool.query(
+          const aiMsgRes = await pool.query<{ id: string; created_at: string }>(
             `INSERT INTO public.whatsapp_messages (
-               organization_id, conversation_id, direction, sender_type, content, provider_msg_id
+               organization_id, conversation_id, direction, sender_type, content, provider_msg_id, agent_id, agent_name
              )
-             VALUES ($1, $2, 'outbound', 'ai', $3, $4)`,
-            [org.id, conv.id, replyText, replySent.ok ? (replySent.messageId ?? null) : null],
+             VALUES ($1, $2, 'outbound', 'ai', $3, $4, $5, $6)
+             RETURNING id, created_at::text`,
+            [
+              org.id,
+              conv.id,
+              replyText,
+              replySent.ok ? (replySent.messageId ?? null) : null,
+              ch.default_agent_id,
+              ch.default_agent_name || "Controle Mac",
+            ],
           );
           await pool.query(
             `UPDATE public.whatsapp_conversations
@@ -250,12 +338,185 @@ export async function enviarMensagemManualAction(
              WHERE id = $2`,
             [replyText.slice(0, 200), conv.id],
           );
+          aiReply = {
+            id: aiMsgRes.rows[0]?.id ?? `ai-${Date.now()}`,
+            content: replyText,
+            agentId: ch.default_agent_id,
+            agentName: ch.default_agent_name || "Controle Mac",
+            agentRunId: null,
+            createdAt: aiMsgRes.rows[0]?.created_at ?? new Date().toISOString(),
+          };
+        }
+      }
+    } else if (isSelfChatConv) {
+      // Self-chat sent from Inbox: run slash control commands or the active AI agent immediately
+      const cmdReply = await processarComandoDonoSelfChat({
+        organizationId: org.id,
+        text: parsed.data.mensagem,
+      });
+
+      if (cmdReply !== null) {
+        const cmdSent = await enviarMensagemWhatsApp({
+          organizationId: org.id,
+          to: conv.contact_jid || conv.contact_phone,
+          text: cmdReply,
+          instanceId: conv.instance_id ?? inst?.id ?? undefined,
+        });
+        const aiMsgRes = await pool.query<{ id: string; created_at: string }>(
+          `INSERT INTO public.whatsapp_messages (
+             organization_id, conversation_id, direction, sender_type, content, provider_msg_id, agent_name
+           )
+           VALUES ($1, $2, 'outbound', 'ai', $3, $4, 'Controle Rápido')
+           RETURNING id, created_at::text`,
+          [org.id, conv.id, cmdReply, cmdSent.ok ? (cmdSent.messageId ?? null) : null],
+        );
+        await pool.query(
+          `UPDATE public.whatsapp_conversations
+           SET last_message_at = now(),
+               last_message_preview = $1,
+               updated_at = now()
+           WHERE id = $2`,
+          [cmdReply.slice(0, 200), conv.id],
+        );
+        aiReply = {
+          id: aiMsgRes.rows[0]?.id ?? `ai-${Date.now()}`,
+          content: cmdReply,
+          agentId: null,
+          agentName: "Controle Rápido",
+          agentRunId: null,
+          createdAt: aiMsgRes.rows[0]?.created_at ?? new Date().toISOString(),
+        };
+      } else {
+        type ActiveAgentRow = Parameters<typeof runAgent>[0]["agent"];
+        const candidateAgentId = conv.active_agent_id || inst?.agent_id || null;
+        let targetAgent: ActiveAgentRow | null = null;
+        if (candidateAgentId) {
+          const agRes = await pool.query(
+            `SELECT * FROM public.agents WHERE id = $1 AND organization_id = $2 AND status = 'active' LIMIT 1`,
+            [candidateAgentId, org.id],
+          );
+          targetAgent = (agRes.rows[0] as ActiveAgentRow | undefined) ?? null;
+        }
+        if (!targetAgent) {
+          const fallbackAg = await pool.query(
+            `SELECT * FROM public.agents WHERE organization_id = $1 AND status = 'active' ORDER BY (slug = 'atendimento') DESC, created_at ASC LIMIT 1`,
+            [org.id],
+          );
+          targetAgent = (fallbackAg.rows[0] as ActiveAgentRow | undefined) ?? null;
+        }
+
+        if (targetAgent) {
+          const histRes = await pool.query<{
+            direction: string;
+            sender_type: string;
+            content: string;
+          }>(
+            `SELECT direction, sender_type, content
+             FROM public.whatsapp_messages
+             WHERE conversation_id = $1
+             ORDER BY created_at DESC
+             LIMIT 16`,
+            [conv.id],
+          );
+          const historyMessages = [...histRes.rows]
+            .reverse()
+            .map((m) => ({
+              role: (m.direction === "inbound" || m.sender_type === "human"
+                ? "user"
+                : "assistant") as "user" | "assistant",
+              content: String(m.content || "").slice(0, 4000) || "...",
+            }))
+            .filter((m) => m.content.trim().length > 0);
+
+          const outcome = await runAgent({
+            supabase,
+            agent: targetAgent,
+            organization: { id: org.id, slug: org.slug, name: org.name },
+            user: { id: user.id, role },
+            triggerKind: "chat",
+            modo: "real",
+            allowLocalComputerTasks: role === "owner",
+            input: {
+              messages: historyMessages,
+              data: {
+                canal: "whatsapp",
+                agente_atual: { slug: targetAgent.slug, nome: targetAgent.name },
+                conversation_id: conv.id,
+                contato_telefone: conv.contact_phone,
+                contato_nome: conv.contact_name || "Você",
+                contato_jid: conv.contact_jid,
+                remetente_e_dono: true,
+                conversa_proprio_dono: true,
+              },
+            },
+          });
+
+          if (outcome.ok && outcome.data.output.trim()) {
+            const signedReply = formatAgentSignature({
+              text: outcome.data.output.trim(),
+              signatureEnabled: Boolean(targetAgent.signature_enabled),
+              signatureLabel: targetAgent.signature_label
+                ? String(targetAgent.signature_label)
+                : null,
+              agentName: String(targetAgent.name || "Atendente"),
+            });
+            const replySent = await enviarMensagemWhatsApp({
+              organizationId: org.id,
+              to: conv.contact_jid || conv.contact_phone,
+              text: signedReply,
+              instanceId: conv.instance_id ?? inst?.id ?? undefined,
+            });
+            const agentLabel =
+              (targetAgent.signature_label ? String(targetAgent.signature_label).trim() : "") ||
+              String(targetAgent.name || "IA");
+            const aiMsgRes = await pool.query<{ id: string; created_at: string }>(
+              `INSERT INTO public.whatsapp_messages (
+                 organization_id, conversation_id, direction, sender_type, content, provider_msg_id, agent_run_id, agent_id, agent_name
+               )
+               VALUES ($1, $2, 'outbound', 'ai', $3, $4, $5, $6, $7)
+               RETURNING id, created_at::text`,
+              [
+                org.id,
+                conv.id,
+                signedReply,
+                replySent.ok ? (replySent.messageId ?? null) : null,
+                outcome.data.runId,
+                targetAgent.id,
+                agentLabel,
+              ],
+            );
+            await pool.query(
+              `UPDATE public.whatsapp_conversations
+               SET last_message_at = now(),
+                   last_message_preview = $1,
+                   updated_at = now()
+               WHERE id = $2`,
+              [signedReply.slice(0, 200), conv.id],
+            );
+            aiReply = {
+              id: aiMsgRes.rows[0]?.id ?? `ai-${Date.now()}`,
+              content: signedReply,
+              agentId: targetAgent.id,
+              agentName: agentLabel,
+              agentRunId: outcome.data.runId,
+              createdAt: aiMsgRes.rows[0]?.created_at ?? new Date().toISOString(),
+            };
+          } else if (!outcome.ok) {
+            logError("whatsapp.selfChatInboxRunFailed", new Error(outcome.error));
+          }
         }
       }
     }
 
     revalidatePath(`/app/${parsed.data.orgSlug}/conversas`);
-    return { ok: true, data: { messageId: msgRes.rows[0]?.id as string } };
+    return {
+      ok: true,
+      data: {
+        messageId: msgRes.rows[0]?.id as string,
+        botPaused: shouldPauseBot,
+        aiReply,
+      },
+    };
   } catch (err) {
     logError("whatsapp.enviarMensagemManualAction", err);
     return { ok: false, error: "Falha ao enviar mensagem manual pelo WhatsApp." };

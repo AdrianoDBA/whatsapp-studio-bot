@@ -239,3 +239,49 @@ export function parseSilentAiDirective(
 
   return { silent: false };
 }
+
+export function isSamePhoneLast8(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): boolean {
+  const da = (a ?? "").replace(/\D/g, "");
+  const db = (b ?? "").replace(/\D/g, "");
+  if (da.length < 8 || db.length < 8) return false;
+  return da.slice(-8) === db.slice(-8);
+}
+
+export function isOwnerSelfChatConversation(params: {
+  contactPhone: string | null | undefined;
+  contactJid: string | null | undefined;
+  instancePhone: string | null | undefined;
+  ownerNotifyPhone?: string | null | undefined;
+}): boolean {
+  const jid = (params.contactJid ?? "").trim().toLowerCase();
+  if (jid.endsWith("@g.us") || jid.endsWith("@broadcast")) return false;
+  if (isSamePhoneLast8(params.contactPhone, params.instancePhone)) return true;
+  if (
+    !params.instancePhone?.trim() &&
+    isSamePhoneLast8(params.contactPhone, params.ownerNotifyPhone)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Decides whether sending a manual reply from the Web Inbox should auto-pause
+ * the bot on that conversation. Owner self-chats and groups must NEVER auto-pause.
+ */
+export function shouldAutoPauseOnManualInboxReply(params: {
+  contactPhone: string | null | undefined;
+  contactJid: string | null | undefined;
+  instancePhone: string | null | undefined;
+  ownerNotifyPhone?: string | null | undefined;
+  pausarBot?: boolean;
+}): boolean {
+  if (params.pausarBot !== true) return false;
+  const jid = (params.contactJid ?? "").trim().toLowerCase();
+  if (jid.endsWith("@g.us") || jid.endsWith("@broadcast")) return false;
+  if (isOwnerSelfChatConversation(params)) return false;
+  return true;
+}

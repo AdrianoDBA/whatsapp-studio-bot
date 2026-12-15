@@ -2,9 +2,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   detectAutomatedBotSignature,
   detectConversationLoop,
+  isOwnerSelfChatConversation,
   normalizeBotGuardText,
   parseSilentAiDirective,
   type RecentConversationMessage,
+  shouldAutoPauseOnManualInboxReply,
 } from "@/lib/whatsapp/bot-guard";
 import {
   agendarRespostaComDebounce,
@@ -232,5 +234,54 @@ describe("Protecao Anti-Bot / Anti-Loop (3 camadas)", () => {
     expect(prompt).toContain("[NAO_RESPONDER:bot]");
     expect(prompt).toContain("[NAO_RESPONDER]");
     expect(prompt).toContain("NUNCA responda `[NAO_RESPONDER]`");
+  });
+
+  it("nunca auto-pausa a auto-conversa do dono nem grupos ao enviar pela Inbox", () => {
+    // Self-chat must NEVER auto-pause even with pausarBot: true
+    expect(
+      isOwnerSelfChatConversation({
+        contactPhone: "5511999990001",
+        contactJid: "12345678901234@lid",
+        instancePhone: "5511999990001",
+        ownerNotifyPhone: "5511999990001",
+      }),
+    ).toBe(true);
+    expect(
+      shouldAutoPauseOnManualInboxReply({
+        contactPhone: "5511999990001",
+        contactJid: "12345678901234@lid",
+        instancePhone: "5511999990001",
+        ownerNotifyPhone: "5511999990001",
+        pausarBot: true,
+      }),
+    ).toBe(false);
+
+    // Group chats must NEVER auto-pause even with pausarBot: true
+    expect(
+      shouldAutoPauseOnManualInboxReply({
+        contactPhone: "120363000000000",
+        contactJid: "120363000000000@g.us",
+        instancePhone: "5511999990001",
+        pausarBot: true,
+      }),
+    ).toBe(false);
+
+    // Normal external customer chats DO auto-pause when pausarBot: true
+    expect(
+      shouldAutoPauseOnManualInboxReply({
+        contactPhone: "5511988887777",
+        contactJid: "5511988887777@s.whatsapp.net",
+        instancePhone: "5511999990001",
+        pausarBot: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldAutoPauseOnManualInboxReply({
+        contactPhone: "5511988887777",
+        contactJid: "5511988887777@s.whatsapp.net",
+        instancePhone: "5511999990001",
+        pausarBot: false,
+      }),
+    ).toBe(false);
   });
 });

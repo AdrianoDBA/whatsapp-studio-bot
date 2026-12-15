@@ -570,8 +570,8 @@ export function ConversasClient({
         toast.error(res.error || "Não foi possível enviar a mensagem.");
         return;
       }
-      setMessages((prev) => [
-        ...prev,
+      const nowIso = new Date().toISOString();
+      const optimisticMsgs: Message[] = [
         {
           id: res.data?.messageId ?? `local-${Date.now()}`,
           organization_id: activeConversation.organization_id,
@@ -583,30 +583,47 @@ export function ConversasClient({
           agent_run_id: null,
           agent_id: null,
           agent_name: null,
-          created_at: new Date().toISOString(),
+          created_at: nowIso,
         },
-      ]);
+      ];
+      if (res.data?.aiReply) {
+        optimisticMsgs.push({
+          id: res.data.aiReply.id,
+          organization_id: activeConversation.organization_id,
+          conversation_id: activeConversation.id,
+          direction: "outbound",
+          sender_type: "ai",
+          content: res.data.aiReply.content,
+          provider_msg_id: null,
+          agent_run_id: res.data.aiReply.agentRunId,
+          agent_id: res.data.aiReply.agentId,
+          agent_name: res.data.aiReply.agentName,
+          created_at: res.data.aiReply.createdAt,
+        });
+      }
+      setMessages((prev) => [...prev, ...optimisticMsgs]);
+      const didPause = Boolean(res.data?.botPaused);
       setConversations((prev) =>
         prev.map((c) =>
           c.id === activeConversation.id
             ? {
                 ...c,
-                bot_paused: pauseOnManualReply ? true : c.bot_paused,
-                pause_reason: pauseOnManualReply ? "human_takeover" : c.pause_reason,
-                pause_detail: pauseOnManualReply
-                  ? "Você respondeu manualmente pela Inbox"
-                  : c.pause_detail,
-                last_message_preview: textToSend,
-                last_message_at: new Date().toISOString(),
+                bot_paused: didPause ? true : c.bot_paused,
+                pause_reason: didPause ? "human_takeover" : c.pause_reason,
+                pause_detail: didPause ? "Você respondeu manualmente pela Inbox" : c.pause_detail,
+                last_message_preview: (res.data?.aiReply?.content ?? textToSend).slice(0, 200),
+                last_message_at: res.data?.aiReply?.createdAt ?? nowIso,
               }
             : c,
         ),
       );
       setReplyText("");
       toast.success(
-        pauseOnManualReply
-          ? "Mensagem enviada e bot pausado para este contato."
-          : "Mensagem enviada pelo WhatsApp!",
+        res.data?.aiReply
+          ? "Mensagem enviada e respondida pela IA!"
+          : didPause
+            ? "Mensagem enviada e bot pausado para este contato."
+            : "Mensagem enviada pelo WhatsApp!",
       );
     });
   }
