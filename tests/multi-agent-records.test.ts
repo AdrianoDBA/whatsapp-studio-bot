@@ -239,6 +239,59 @@ describe("Ferramentas Universais e Multi-Agente", () => {
     expect(out.erro).toContain("suporte (Suporte Técnico)");
   });
 
+  it("transferirAgente resolve por nome/typo e por últimos 8 dígitos do telefone", async () => {
+    const captured: { updatedConv?: RowRecord } = {};
+    const ctx = mockToolContext(
+      {
+        agents: [
+          { id: "ag-1", slug: "atendimento", name: "Clara", status: "active" },
+          {
+            id: "ag-2",
+            slug: "suporte-tecnico",
+            name: "Rafael",
+            signature_label: "Rafael — Suporte Técnico",
+            status: "active",
+          },
+        ],
+        whatsapp_conversations: [
+          {
+            id: "conv-12",
+            instance_id: "inst-1",
+            contact_name: "Cliente Demo",
+            contact_phone: "551199998888",
+            active_agent_id: "ag-1",
+            lead_notes: "",
+          },
+        ],
+        whatsapp_instance_agents: [
+          { instance_id: "inst-1", agent_id: "ag-1", is_enabled: true },
+          { instance_id: "inst-1", agent_id: "ag-2", is_enabled: true },
+        ],
+        agent_records: [],
+      },
+      {
+        onUpdate: {
+          whatsapp_conversations: (v) => {
+            captured.updatedConv = v;
+          },
+        },
+      },
+    );
+
+    const byName = (await transferirAgente.run(
+      {
+        agente_slug: "rafaell",
+        telefone_contato: "5511999998888",
+        motivo: "Cliente pediu suporte técnico",
+      },
+      ctx,
+    )) as Record<string, unknown>;
+
+    expect(byName.sucesso).toBe(true);
+    expect(byName.agente_slug).toBe("suporte-tecnico");
+    expect(captured.updatedConv?.active_agent_id).toBe("ag-2");
+  });
+
   it("reservarHorario salva categoria, dados_extras e agent_id na agenda universal", async () => {
     let insertedApt: RowRecord | null = null;
     const ctx = mockToolContext(

@@ -183,7 +183,70 @@ const GENERIC_AGENT_TOKENS = new Set([
   "computador",
 ]);
 
+function levenshteinDistance(a: string, b: string): number {
+  if (a === b) return 0;
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  let prev = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    const curr = new Array<number>(n + 1);
+    curr[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(curr[j - 1]! + 1, prev[j]! + 1, prev[j - 1]! + cost);
+    }
+    prev = curr;
+  }
+  return prev[n]!;
+}
+
+function levenshteinWithinOne(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (a.length < 5 || b.length < 5) return false;
+  if (a[0] !== b[0]) return false;
+  if (Math.abs(a.length - b.length) > 1) return false;
+  return levenshteinDistance(a, b) <= 1;
+}
+
+const SWITCH_STOPWORDS = new Set([
+  "agora",
+  "ajuda",
+  "antes",
+  "assim",
+  "atender",
+  "atendimento",
+  "favor",
+  "falar",
+  "depois",
+  "entre",
+  "gente",
+  "muito",
+  "noite",
+  "outro",
+  "outra",
+  "passa",
+  "plano",
+  "pouco",
+  "preciso",
+  "queria",
+  "quero",
+  "sistema",
+  "sobre",
+  "tarde",
+  "tempo",
+  "valor",
+  "venda",
+  "vendas",
+  "vendedr",
+  "vendedor",
+  "volta",
+  "voltar",
+]);
+
 function extractAgentNameTokens(member: InstanceTeamMember): string[] {
+  const coreTokens: string[] = [];
   const tokens: string[] = [];
   const seen = new Set<string>();
   const addFromText = (raw: string | null | undefined) => {
@@ -192,6 +255,7 @@ function extractAgentNameTokens(member: InstanceTeamMember): string[] {
     for (const part of normalized.split(/[^a-z0-9]+/)) {
       if (part.length < 4 || GENERIC_AGENT_TOKENS.has(part) || seen.has(part)) continue;
       seen.add(part);
+      coreTokens.push(part);
       tokens.push(part);
     }
   };
@@ -199,19 +263,33 @@ function extractAgentNameTokens(member: InstanceTeamMember): string[] {
   addFromText(member.agentName);
   addFromText(member.signatureLabel?.split(/[—\-•|]/)[0]);
   addFromText(member.agentSlug.replace(/-/g, " "));
+
+  for (const kw of member.keywords) {
+    const normalizedKw = normalizeRoutingText(kw);
+    if (
+      !normalizedKw ||
+      normalizedKw.includes(" ") ||
+      normalizedKw.length < 5 ||
+      GENERIC_AGENT_TOKENS.has(normalizedKw) ||
+      seen.has(normalizedKw)
+    ) {
+      continue;
+    }
+    if (coreTokens.some((ct) => ct.length >= 5 && levenshteinDistance(normalizedKw, ct) <= 2)) {
+      seen.add(normalizedKw);
+      tokens.push(normalizedKw);
+    }
+  }
+
   return tokens;
 }
 
 export function matchExplicitAgentSwitch(params: {
   messageText: string;
   currentAgentId: string | null | undefined;
-  isPersonalContactMode: boolean;
+  isPersonalContactMode?: boolean;
   team: readonly InstanceTeamMember[];
 }): DeterministicMatchResult | null {
-  if (params.isPersonalContactMode) {
-    return null;
-  }
-
   const normalizedMsg = normalizeRoutingText(params.messageText ?? "");
   if (!normalizedMsg) {
     return null;
@@ -227,14 +305,17 @@ export function matchExplicitAgentSwitch(params: {
 
   const strippedMsg = normalizedMsg.replace(/^[!?.,;:\s]+|[!?.,;:\s]+$/g, "");
   const hasSwitchPhrase =
-    /^(?:oi|ola|ei|alo|fala|fale|chama|chame|chamar|pode chamar|pode passar|pode transferir|quero a|quero o|quero falar com|queria falar com|queria a|queria o|falar com|voltar para|voltar pra|voltar pro|volta para|volta pra|volta pro|passa para|passa pra|passa pro|passe para|passe pra|passe pro|me passa|transfere para|transfere pra|transfere pro|transfira para|transfira pra|transfira pro|cade)\b/i.test(
+    /\b(?:oi|ola|ei|alo|fala|fale|chama|chame|chamar|pode chamar|pode passar|pode transferir|quero a|quero o|quero falar com|queria falar com|queria a|queria o|falar com|preciso falar com|preciso do|preciso da|voltar para|voltar pra|voltar pro|volta para|volta pra|volta pro|passa para|passa pra|passa pro|passe para|passe pra|passe pro|me passa|transfere para|transfere pra|transfere pro|transfira para|transfira pra|transfira pro|cade|coloca o|coloca a|bota o|bota a)\b/i.test(
       normalizedMsg,
     );
+  const messageWords = normalizedMsg
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 5 && !SWITCH_STOPWORDS.has(w) && !GENERIC_AGENT_TOKENS.has(w));
 
   for (const member of candidates) {
     if (
       member.role === "entry" &&
-      (/\b(?:voltar para|voltar pra|volta para|volta pra|falar com a|falar com|passa para a|passa pra|transfere para a|transfere pra)\s+(?:recepcao|secretaria|atendimento)\b/i.test(
+      (/\b(?:voltar para|voltar pra|voltar pro|volta para|volta pra|volta pro|falar com a|falar com|passa para a|passa pra|passa pro|transfere para a|transfere pra|transfere pro)\s+(?:recepcao|secretaria|atendimento)\b/i.test(
         normalizedMsg,
       ) ||
         /^(?:recepcao|secretaria)$/.test(strippedMsg))
@@ -254,11 +335,13 @@ export function matchExplicitAgentSwitch(params: {
       const endsAfterComma = new RegExp(`[,;]\\s*(?:a|o)?\\s*${escaped}[?!.,]?$`, "i").test(
         normalizedMsg,
       );
+      const fuzzyWordMatch =
+        hasSwitchPhrase && messageWords.some((word) => levenshteinWithinOne(word, token));
       if (
         strippedMsg === token ||
         startsWithCallout ||
         endsAfterComma ||
-        (hasSwitchPhrase && matchesKeywordWithBoundaries(normalizedMsg, token))
+        (hasSwitchPhrase && (matchesKeywordWithBoundaries(normalizedMsg, token) || fuzzyWordMatch))
       ) {
         return {
           member,

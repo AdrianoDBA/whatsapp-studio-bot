@@ -22,6 +22,77 @@ const inputSchema = z.object({
     .describe("Resumo rápido do que já foi conversado para o próximo agente continuar bem."),
 });
 
+function normalizeAgentLookup(raw: string): string {
+  return raw
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLowerCase()
+    .trim();
+}
+
+function editDistance(a: string, b: string): number {
+  if (a === b) return 0;
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  let prev = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    const curr = new Array<number>(n + 1);
+    curr[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(curr[j - 1]! + 1, prev[j]! + 1, prev[j - 1]! + cost);
+    }
+    prev = curr;
+  }
+  return prev[n]!;
+}
+
+function resolveTargetAgent<
+  T extends { id: string; slug: string; name: string; signature_label?: string | null },
+>(agents: readonly T[], rawTarget: string): T | undefined {
+  const target = normalizeAgentLookup(rawTarget);
+  if (!target) return undefined;
+
+  const exactSlug = agents.find((a) => normalizeAgentLookup(a.slug) === target);
+  if (exactSlug) return exactSlug;
+
+  const extractNameCandidates = (agent: T): string[] => {
+    const out: string[] = [];
+    const normName = normalizeAgentLookup(agent.name);
+    if (normName) {
+      out.push(normName);
+      const firstWord = normName.split(/[^a-z0-9]+/).find((w) => w.length >= 3);
+      if (firstWord) out.push(firstWord);
+    }
+    const sigHead = normalizeAgentLookup((agent.signature_label || "").split(/[—\-•|]/)[0] || "");
+    if (sigHead) {
+      out.push(sigHead);
+      const sigFirst = sigHead.split(/[^a-z0-9]+/).find((w) => w.length >= 3);
+      if (sigFirst) out.push(sigFirst);
+    }
+    return out;
+  };
+
+  const exactName = agents.find((a) => extractNameCandidates(a).includes(target));
+  if (exactName) return exactName;
+
+  if (target.length >= 5) {
+    return agents.find((a) =>
+      [normalizeAgentLookup(a.slug), ...extractNameCandidates(a)].some(
+        (cand) =>
+          cand.length >= 5 &&
+          cand[0] === target[0] &&
+          Math.abs(cand.length - target.length) <= 1 &&
+          editDistance(cand, target) <= 1,
+      ),
+    );
+  }
+
+  return undefined;
+}
+
 export const transferirAgente = defineTool({
   id: "transferir-agente",
   label: "Transferir para Outro Agente",
@@ -45,7 +116,18 @@ export const transferirAgente = defineTool({
       .eq("contact_phone", phoneDigits)
       .limit(1);
 
-    const conv = !convErr ? (convs?.[0] ?? null) : null;
+    let conv = !convErr ? (convs?.[0] ?? null) : null;
+    if (!conv && phoneDigits.length >= 8) {
+      const targetLast8 = phoneDigits.slice(-8);
+      const { data: recentConvs } = await ctx.db.from("whatsapp_conversations").select().limit(50);
+      conv =
+        recentConvs?.find(
+          (c) =>
+            String(c.contact_phone || "")
+              .replace(/\D/g, "")
+              .slice(-8) === targetLast8,
+        ) ?? null;
+    }
 
     let eligibleAgents = activeAgents;
     if (conv?.instance_id) {
@@ -64,8 +146,7 @@ export const transferirAgente = defineTool({
       }
     }
 
-    const targetSlug = input.agente_slug.trim().toLowerCase();
-    const targetAgent = eligibleAgents.find((a) => a.slug.toLowerCase() === targetSlug);
+    const targetAgent = resolveTargetAgent(eligibleAgents, input.agente_slug);
 
     if (!targetAgent) {
       const slugsDisponiveis = eligibleAgents

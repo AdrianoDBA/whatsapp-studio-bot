@@ -320,6 +320,46 @@ describe("Agenda Pessoal, Clima & Regras Estritas de Privacidade", () => {
       expect(prompt).toContain(c.expectedText);
       expect(prompt).toContain("PROIBIDO oferecer serviços comerciais");
     }
+
+    const promptWithTeam = buildPersonalModePrompt({
+      assistantName: "Clara",
+      ownerName: "Carlos",
+      contact: {
+        id: "c-team",
+        phone: "551199990011",
+        name: "Bruno Silva",
+        nickname: null,
+        category: "familiar",
+        relationship_label: "Irmão(ã)",
+        bot_mode: "pessoal",
+        birthday: null,
+        personal_notes: null,
+      },
+      schedule: {
+        status_agora: "ocupado",
+        detalhe_status: "Ocupado até 15:00",
+        livre_a_partir_de: "15:00",
+      },
+      weather: null,
+      nowInfo: {
+        dateIso: "2026-12-02",
+        timeHm: "14:00",
+        weekdayPt: "quarta-feira",
+        monthDayMmDd: "12-02",
+      },
+      teamColleagues: [
+        {
+          slug: "vendas-saas",
+          nome: "Marcos",
+          papel: "especialista",
+          quando_acionar: "Vendas e orçamentos de SaaS",
+        },
+      ],
+    });
+    expect(promptWithTeam).toContain("PROIBIDO oferecer serviços comerciais");
+    expect(promptWithTeam).toContain("EQUIPE DE AGENTES ESPECIALISTAS (DISPONÍVEIS 24H)");
+    expect(promptWithTeam).toContain("`vendas-saas`");
+    expect(promptWithTeam).toContain("`transferir-agente`");
   });
 
   it("classifica e resolve contatos pessoais mesmo com bot_mode comercial, categoria outro ou duplicata não classificada", async () => {

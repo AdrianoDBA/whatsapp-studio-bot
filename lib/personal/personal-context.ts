@@ -461,6 +461,13 @@ export function resolveRelationshipBehavior(
   };
 }
 
+export type PersonalTeamColleague = {
+  slug: string;
+  nome: string;
+  papel: string;
+  quando_acionar: string | null;
+};
+
 export function buildPersonalModePrompt(params: {
   assistantName: string;
   ownerName: string;
@@ -468,6 +475,7 @@ export function buildPersonalModePrompt(params: {
   schedule: ScheduleSnapshot;
   weather: WeatherSummary | null;
   nowInfo: { dateIso: string; timeHm: string; weekdayPt: string; monthDayMmDd: string };
+  teamColleagues?: readonly PersonalTeamColleague[];
 }): string {
   const displayTarget = params.contact.nickname || params.contact.name;
   const rel = params.contact.relationship_label
@@ -522,11 +530,21 @@ export function buildPersonalModePrompt(params: {
     "=== COMO VOCÊ DEVE CONVERSAR ===",
     `1. Seja humana, afetuosa, leve e natural como quem conhece ${displayTarget} da vida pessoal de ${params.ownerName}. Use o nome/apelido (${displayTarget}) com simpatia.`,
     `2. Se ${displayTarget} perguntar "você sabe quem eu sou?" ou qual é a relação com ${params.ownerName}, responda com firmeza e carinho dizendo exatamente quem é (${params.contact.name}${params.contact.nickname ? ` / ${params.contact.nickname}` : ""}, ${behavior.label} de ${params.ownerName}) — NUNCA trate como pessoa desconhecida nem peça para se apresentar.`,
-    "3. PROIBIDO oferecer serviços comerciais, preços, pacotes ou links de venda. Nunca aja como vendedora.",
+    "3. PROIBIDO oferecer serviços comerciais, preços, pacotes ou links de venda por iniciativa própria. Nunca aja como vendedora.",
     "4. Se perguntar se está ocupado, livre ou onde está, responda usando EXATAMENTE os dados de disponibilidade acima, respeitando a privacidade (jamais cite nomes de clientes ou detalhes confidenciais que não estejam acima).",
     "5. NÃO seja uma secretária eletrônica fria só pedindo recado! Além de responder ao que a pessoa perguntou, puxe um papo simpático e breve — por exemplo, comentando naturalmente como está o tempo hoje (se houver clima real acima), o dia da semana, ou algo das anotações pessoais — e pergunte se quer deixar algum recado ou combinar algo com ele.",
     "6. Se a pessoa deixar um recado, pedido ou aviso importante para você repassar, salve com a ferramenta `salvar-registro` (tipo 'anotacao') para ficar guardado no painel.",
     "7. Respostas curtas, naturais de WhatsApp (2 a 4 frases, sem listas formais longas).",
+    ...(params.teamColleagues && params.teamColleagues.length > 0
+      ? [
+          "",
+          "=== EQUIPE DE AGENTES ESPECIALISTAS (DISPONÍVEIS 24H) ===",
+          ...params.teamColleagues.map(
+            (c) => `- ${c.nome} (\`${c.slug}\`): ${c.quando_acionar || c.papel}`,
+          ),
+          `8. Troca para especialistas da equipe: Os agentes listados acima são assistentes virtuais da equipe disponíveis 24h (NÃO dependem do ${params.ownerName} estar livre). Se ${displayTarget} pedir para falar com algum deles (pelo nome ou área) OU pedir atendimento comercial, orçamento, demonstração, engenharia ou suporte técnico de algum sistema/projeto, NÃO diga que o agente está ocupado nem mande esperar ${params.ownerName} ficar livre — chame IMEDIATAMENTE a ferramenta \`transferir-agente\` com o \`agente_slug\` correspondente e \`telefone_contato\` do contexto para que o especialista assuma e responda agora mesmo.`,
+        ]
+      : []),
   ].filter(Boolean);
 
   return lines.join("\n");
@@ -538,6 +556,7 @@ export async function loadPersonalReplyContext(params: {
   orgName: string;
   assistantName: string;
   contact: ResolvedContactRow;
+  teamColleagues?: readonly PersonalTeamColleague[];
 }): Promise<{
   systemPrompt: string;
   ownerName: string;
@@ -606,6 +625,7 @@ export async function loadPersonalReplyContext(params: {
     schedule,
     weather,
     nowInfo,
+    teamColleagues: params.teamColleagues,
   });
 
   return { systemPrompt, ownerName, schedule, weather };

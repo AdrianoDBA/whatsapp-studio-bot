@@ -112,7 +112,7 @@ export async function executeDebouncedWhatsAppReply(ctx: DebouncedReplyContext):
       return;
     }
 
-    const isPersonalContactMode = isPersonalContact(matchedContact);
+    const isPersonalRelationship = isPersonalContact(matchedContact);
 
     const teamCtx = await loadInstanceTeam(innerPool, {
       organizationId: org.id,
@@ -130,14 +130,6 @@ export async function executeDebouncedWhatsAppReply(ctx: DebouncedReplyContext):
         (await resolveActiveWebhookAgent(innerPool, {
           organizationId: org.id,
           activeAgentId: authorizedGroupChannel.default_agent_id,
-          instanceAgentId: currentInstance?.agent_id,
-        }));
-    } else if (isPersonalContactMode) {
-      agent =
-        teamCtx.entryAgent ??
-        (await resolveActiveWebhookAgent(innerPool, {
-          organizationId: org.id,
-          activeAgentId: currentConv?.active_agent_id,
           instanceAgentId: currentInstance?.agent_id,
         }));
     } else {
@@ -181,38 +173,36 @@ export async function executeDebouncedWhatsAppReply(ctx: DebouncedReplyContext):
       const atEntryOrUnassigned =
         !currentMember || (teamCtx.entryAgent && currentMember.id === teamCtx.entryAgent.id);
 
-      if (!atEntryOrUnassigned) {
-        const explicitSwitch = matchExplicitAgentSwitch({
-          messageText: cleanText,
-          currentAgentId: currentMember?.id,
-          isPersonalContactMode: false,
-          team: teamCtx.members,
-        });
+      const explicitSwitch = matchExplicitAgentSwitch({
+        messageText: cleanText,
+        currentAgentId: currentMember?.id ?? teamCtx.entryAgent?.id,
+        isPersonalContactMode: isPersonalRelationship,
+        team: teamCtx.members,
+      });
 
-        if (explicitSwitch) {
-          const switchedRaw =
-            teamCtx.members.find((m) => m.agentId === explicitSwitch.member.agentId)?.rawAgent ??
-            null;
-          if (switchedRaw) {
-            agent = switchedRaw;
-            effectiveHandoffSummary = `Troca direta (${explicitSwitch.reason})`;
-            await innerPool.query(
-              `UPDATE public.whatsapp_conversations
-               SET active_agent_id = $1,
-                   active_agent_assigned_at = now(),
-                   handoff_summary = $2,
-                   updated_at = now()
-               WHERE id = $3`,
-              [switchedRaw.id, effectiveHandoffSummary, conversation.id],
-            );
-            console.log(
-              `[webhook/whatsapp] Troca direta solicitada: ${currentMember?.slug} -> ${switchedRaw.slug} (${explicitSwitch.reason}).`,
-            );
-          }
+      if (explicitSwitch) {
+        const switchedRaw =
+          teamCtx.members.find((m) => m.agentId === explicitSwitch.member.agentId)?.rawAgent ??
+          null;
+        if (switchedRaw) {
+          agent = switchedRaw;
+          effectiveHandoffSummary = `Troca direta (${explicitSwitch.reason})`;
+          await innerPool.query(
+            `UPDATE public.whatsapp_conversations
+             SET active_agent_id = $1,
+                 active_agent_assigned_at = now(),
+                 handoff_summary = $2,
+                 updated_at = now()
+             WHERE id = $3`,
+            [switchedRaw.id, effectiveHandoffSummary, conversation.id],
+          );
+          console.log(
+            `[webhook/whatsapp] Troca direta solicitada: ${currentMember?.slug || teamCtx.entryAgent?.slug || "sem-agente"} -> ${switchedRaw.slug} (${explicitSwitch.reason}).`,
+          );
         }
       }
 
-      if (!agent && atEntryOrUnassigned) {
+      if (!agent && atEntryOrUnassigned && !isPersonalRelationship) {
         const fastMatch = matchDeterministicRule({
           messageText: cleanText,
           contactCategory: matchedContact?.category ?? null,
@@ -331,21 +321,34 @@ export async function executeDebouncedWhatsAppReply(ctx: DebouncedReplyContext):
       }));
     };
 
+    const isPersonalSecretaryAgent = (target: WebhookAgentRow) =>
+      isPersonalRelationship && (!teamCtx.entryAgent || target.id === teamCtx.entryAgent.id);
+
     let effectiveAgent: WebhookAgentRow = agent;
     let personalMeta: Record<string, unknown> | null = null;
-    if (isPersonalContactMode && matchedContact) {
-      const personalCtx = await loadPersonalReplyContext({
+    let personalCtxCache: Awaited<ReturnType<typeof loadPersonalReplyContext>> | null = null;
+    if (isPersonalSecretaryAgent(agent) && matchedContact) {
+      personalCtxCache = await loadPersonalReplyContext({
         pool: innerPool,
         organizationId: org.id,
         orgName: cfg.companyName || org.name,
         assistantName: cfg.assistantName || agent.name || "Secretária",
         contact: matchedContact,
+        teamColleagues: buildColleaguesList(String(agent.id)),
       });
       effectiveAgent = {
         ...agent,
-        system_prompt: personalCtx.systemPrompt,
-        tools: ["salvar-registro", "consultar-registros", "solicitar-humano"],
+        system_prompt: personalCtxCache.systemPrompt,
+        tools: ["salvar-registro", "consultar-registros", "transferir-agente", "solicitar-humano"],
       };
+      personalMeta = {
+        modo_atendimento:
+          matchedContact.category === "colega" ? "pessoal_colega" : "pessoal_familiar_amigo",
+        contato_categoria: matchedContact.category,
+        parentesco_relacao: matchedContact.relationship_label,
+        apelido: matchedContact.nickname,
+      };
+    } else if (isPersonalRelationship && matchedContact) {
       personalMeta = {
         modo_atendimento:
           matchedContact.category === "colega" ? "pessoal_colega" : "pessoal_familiar_amigo",
@@ -413,7 +416,8 @@ export async function executeDebouncedWhatsAppReply(ctx: DebouncedReplyContext):
     }
 
     const buildPayload = (targetAgent: WebhookAgentRow, extra: Record<string, unknown> = {}) => {
-      const colegas = !isPersonalContactMode ? buildColleaguesList(String(targetAgent.id)) : [];
+      const targetIsPersonalSecretary = isPersonalSecretaryAgent(targetAgent);
+      const colegas = buildColleaguesList(String(targetAgent.id));
       return {
         messages: buildHistory(String(targetAgent.id)),
         data: {
@@ -439,8 +443,8 @@ export async function executeDebouncedWhatsAppReply(ctx: DebouncedReplyContext):
                 ...(groupSandboxFiles ? { scripts_sandbox_mac: groupSandboxFiles } : {}),
               }
             : {}),
-          ...(personalMeta ?? {}),
-          ...(matchedContact && !isPersonalContactMode
+          ...(targetIsPersonalSecretary && personalMeta ? personalMeta : {}),
+          ...(matchedContact && !targetIsPersonalSecretary
             ? {
                 contato_categoria: matchedContact.category,
                 parentesco_relacao: matchedContact.relationship_label,
@@ -448,18 +452,16 @@ export async function executeDebouncedWhatsAppReply(ctx: DebouncedReplyContext):
                 anotacoes_pessoais: matchedContact.personal_notes,
               }
             : {}),
-          ...(!isPersonalContactMode && effectiveHandoffSummary
+          ...(!targetIsPersonalSecretary && effectiveHandoffSummary
             ? { resumo_transferencia: effectiveHandoffSummary }
             : {}),
-          ...(!isPersonalContactMode && currentConv?.lead_notes
+          ...(!targetIsPersonalSecretary && currentConv?.lead_notes
             ? { anotacoes_atendimento: currentConv.lead_notes }
             : {}),
-          ...(!isPersonalContactMode && catalogoServicosAtivos.length > 0
+          ...(!targetIsPersonalSecretary && catalogoServicosAtivos.length > 0
             ? { catalogo_servicos_ativos: catalogoServicosAtivos }
             : {}),
-          ...(!isPersonalContactMode && colegas.length > 0
-            ? { equipe_agentes_disponiveis: colegas }
-            : {}),
+          ...(colegas.length > 0 ? { equipe_agentes_disponiveis: colegas } : {}),
           ...extra,
         },
       };
@@ -527,9 +529,8 @@ export async function executeDebouncedWhatsAppReply(ctx: DebouncedReplyContext):
           runId = outcome.data.runId;
 
           if (
-            !isPersonalContactMode &&
-            (outcome.data.toolsUsed.includes("transferir-agente") ||
-              outcome.data.toolsUsed.includes("devolver-recepcao"))
+            outcome.data.toolsUsed.includes("transferir-agente") ||
+            outcome.data.toolsUsed.includes("devolver-recepcao")
           ) {
             const postTransferRes = await innerPool.query<{
               active_agent_id: string | null;
@@ -540,16 +541,37 @@ export async function executeDebouncedWhatsAppReply(ctx: DebouncedReplyContext):
             );
             const nextAgentId = postTransferRes.rows[0]?.active_agent_id;
             if (nextAgentId && nextAgentId !== effectiveAgent.id) {
-              const nextAgent =
+              const nextAgentRaw =
                 teamCtx.members.find((m) => m.agentId === nextAgentId)?.rawAgent ??
                 (await resolveActiveWebhookAgent(innerPool, {
                   organizationId: org.id,
                   activeAgentId: nextAgentId,
                 }));
 
-              const nextCfg = (nextAgent?.config || {}) as AgentConfigShape;
-              if (nextAgent && nextAgent.status === "active" && nextCfg.enabled !== false) {
-                const handoffPayload = buildPayload(nextAgent, {
+              const nextCfg = (nextAgentRaw?.config || {}) as AgentConfigShape;
+              if (nextAgentRaw && nextAgentRaw.status === "active" && nextCfg.enabled !== false) {
+                let nextRunnableAgent: WebhookAgentRow = nextAgentRaw;
+                if (isPersonalSecretaryAgent(nextAgentRaw) && matchedContact) {
+                  personalCtxCache ??= await loadPersonalReplyContext({
+                    pool: innerPool,
+                    organizationId: org.id,
+                    orgName: cfg.companyName || org.name,
+                    assistantName: cfg.assistantName || nextAgentRaw.name || "Secretária",
+                    contact: matchedContact,
+                    teamColleagues: buildColleaguesList(String(nextAgentRaw.id)),
+                  });
+                  nextRunnableAgent = {
+                    ...nextAgentRaw,
+                    system_prompt: personalCtxCache.systemPrompt,
+                    tools: [
+                      "salvar-registro",
+                      "consultar-registros",
+                      "transferir-agente",
+                      "solicitar-humano",
+                    ],
+                  };
+                }
+                const handoffPayload = buildPayload(nextRunnableAgent, {
                   handoff_origem: {
                     agente_anterior_nome: effectiveAgent.name,
                     agente_anterior_slug: effectiveAgent.slug,
@@ -559,13 +581,13 @@ export async function executeDebouncedWhatsAppReply(ctx: DebouncedReplyContext):
                   resumo_transferencia:
                     postTransferRes.rows[0]?.handoff_summary || effectiveHandoffSummary || null,
                 });
-                const secondOutcome = await runWithSelfHeal(nextAgent, handoffPayload);
+                const secondOutcome = await runWithSelfHeal(nextRunnableAgent, handoffPayload);
                 if (secondOutcome.ok && secondOutcome.data.output.trim()) {
                   respostaTexto = secondOutcome.data.output.trim();
                   runId = secondOutcome.data.runId;
-                  respondingAgent = nextAgent;
+                  respondingAgent = nextRunnableAgent;
                   console.log(
-                    `[webhook/whatsapp] Handoff instantâneo em turno único: ${effectiveAgent.slug} -> ${nextAgent.slug}.`,
+                    `[webhook/whatsapp] Handoff instantâneo em turno único: ${effectiveAgent.slug} -> ${nextRunnableAgent.slug}.`,
                   );
                 }
               }
@@ -628,7 +650,7 @@ export async function executeDebouncedWhatsAppReply(ctx: DebouncedReplyContext):
       }
     }
 
-    const finalReplyText = isPersonalContactMode
+    const finalReplyText = isPersonalSecretaryAgent(respondingAgent)
       ? respostaTexto
       : formatAgentSignature({
           text: respostaTexto,

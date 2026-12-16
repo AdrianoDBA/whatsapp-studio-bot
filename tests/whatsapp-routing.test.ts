@@ -384,9 +384,36 @@ describe("lib/whatsapp/routing", () => {
           team: teamWithNames,
         })?.member.agentId,
       ).toBe("ag-clara");
+
+      expect(
+        matchExplicitAgentSwitch({
+          messageText: "eu quero falar com o Marcos",
+          currentAgentId: "ag-clara",
+          isPersonalContactMode: false,
+          team: teamWithNames,
+        })?.member.agentId,
+      ).toBe("ag-marcos");
+
+      expect(
+        matchExplicitAgentSwitch({
+          messageText: "falar com Markos agora",
+          currentAgentId: "ag-clara",
+          isPersonalContactMode: false,
+          team: teamWithNames,
+        })?.member.agentId,
+      ).toBe("ag-marcos");
+
+      expect(
+        matchExplicitAgentSwitch({
+          messageText: "quero falar com o vendedor Marcos",
+          currentAgentId: "ag-clara",
+          isPersonalContactMode: false,
+          team: teamWithNames,
+        })?.member.agentId,
+      ).toBe("ag-marcos");
     });
 
-    it("não troca em mensagens normais nem no modo de contato pessoal", () => {
+    it("permite troca explícita quando contato pessoal chama especialista e ignora mensagens normais", () => {
       expect(
         matchExplicitAgentSwitch({
           messageText: "Qual a arquitetura recomendada para a API?",
@@ -399,11 +426,11 @@ describe("lib/whatsapp/routing", () => {
       expect(
         matchExplicitAgentSwitch({
           messageText: "Quero falar com o Marcos",
-          currentAgentId: "ag-bruno",
+          currentAgentId: "ag-clara",
           isPersonalContactMode: true,
           team: teamWithNames,
-        }),
-      ).toBeNull();
+        })?.member.agentId,
+      ).toBe("ag-marcos");
     });
   });
 });

@@ -39,13 +39,24 @@ export const devolverRecepcao = defineTool({
       .eq("contact_phone", phoneDigits)
       .limit(1);
 
-    if (convErr || !convs?.[0]) {
+    let conv = !convErr ? (convs?.[0] ?? null) : null;
+    if (!conv && phoneDigits.length >= 8) {
+      const targetLast8 = phoneDigits.slice(-8);
+      const { data: recentConvs } = await ctx.db.from("whatsapp_conversations").select().limit(50);
+      conv =
+        recentConvs?.find(
+          (c) =>
+            String(c.contact_phone || "")
+              .replace(/\D/g, "")
+              .slice(-8) === targetLast8,
+        ) ?? null;
+    }
+
+    if (!conv) {
       return falhaDeFerramenta(
         `Conversa com telefone "${phoneDigits}" não encontrada na Inbox do WhatsApp.`,
       );
     }
-
-    const conv = convs[0];
 
     let entryAgentId: string | null = null;
     let entryAgentName = "Recepção";
