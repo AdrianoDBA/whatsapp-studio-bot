@@ -4,7 +4,7 @@ import { systemPool } from "@/lib/automation/pg";
 import type { CommandLevel } from "@/lib/computer/mac-commands";
 import { getLicenseStatus } from "@/lib/license/verify";
 import { logError } from "@/lib/logger";
-import { resolveContactByPhone } from "@/lib/personal/personal-context";
+import { isPersonalContact, resolveContactByPhone } from "@/lib/personal/personal-context";
 import { detectAutomatedBotSignature, detectConversationLoop } from "@/lib/whatsapp/bot-guard";
 import {
   agendarRespostaComDebounce,
@@ -485,6 +485,7 @@ export async function POST(req: Request) {
             guardVerdict = detectConversationLoop({
               currentText: cleanText,
               recentMessages: recentRes.rows,
+              skipBurstCheck: isPersonalContact(matchedContact),
             });
           }
 
@@ -503,6 +504,9 @@ export async function POST(req: Request) {
                 lastLoopAlertAt: conversation.last_loop_alert_at,
               },
               guardVerdict.reason,
+              {
+                pauseMinutes: guardVerdict.kind === "ping_pong_burst" ? 15 : null,
+              },
             );
             return;
           }

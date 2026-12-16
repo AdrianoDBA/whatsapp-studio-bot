@@ -557,4 +557,36 @@ describe("teto POR EXECUÇÃO — a parada que roda em memória", () => {
     await paradas[1]?.(SEM_PASSOS);
     expect(perguntas).toBe(2);
   });
+
+  it("com stopOnHandoffTool=true, encerra imediatamente após transferir-agente com sucesso", async () => {
+    const paradas = montarParadas({
+      maxSteps: 5,
+      maxRunCostMicros: null,
+      recorder: recorderComCusto(0),
+      stopOnHandoffTool: true,
+    });
+    expect(paradas).toHaveLength(2);
+
+    expect(
+      await paradas[1]?.({
+        steps: [
+          {
+            toolResults: [{ toolName: "consultar-registros", output: { encontrados: 1 } }],
+          } as never,
+        ],
+      }),
+    ).toBe(false);
+
+    expect(
+      await paradas[1]?.({
+        steps: [
+          {
+            toolResults: [
+              { toolName: "transferir-agente", output: { sucesso: true, transferred: true } },
+            ],
+          } as never,
+        ],
+      }),
+    ).toBe(true);
+  });
 });

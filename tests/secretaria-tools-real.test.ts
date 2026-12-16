@@ -144,6 +144,40 @@ describe("Ferramentas Reais da Secretária", () => {
     expect(out.erro).toContain("já foi reservado");
   });
 
+  it("reservarHorario é idempotente quando o mesmo cliente confirma o próprio horário novamente", async () => {
+    const ctx = mockToolContext({
+      appointments: [
+        {
+          id: "apt-1",
+          protocol: "AG-MESMO1",
+          category: "reuniao",
+          client_name: "João Silva",
+          client_phone: "5511988887777",
+          service_name: "Demonstração",
+          scheduled_date: "2026-11-30",
+          scheduled_time: "14:00:00",
+          status: "confirmed",
+        },
+      ],
+      blocked_dates: [],
+    });
+
+    const out = (await reservarHorario.run(
+      {
+        nome_cliente: "João Silva",
+        telefone: "551188887777",
+        data: "2026-11-30",
+        horario: "14:00",
+        servico: "Demonstração",
+      },
+      ctx,
+    )) as Record<string, unknown>;
+
+    expect(out.sucesso).toBe(true);
+    expect(out.ja_confirmado).toBe(true);
+    expect(out.protocolo).toBe("AG-MESMO1");
+  });
+
   it("calcularOrcamento soma exatamente os centavos dos itens do catálogo", async () => {
     const ctx = mockToolContext({
       service_items: [

@@ -284,6 +284,46 @@ function extractAgentNameTokens(member: InstanceTeamMember): string[] {
   return tokens;
 }
 
+const STRONG_SWITCH_PHRASE_RE =
+  /\b(?:quero falar com|queria falar com|preciso falar com|falar com|fala com|fale com|chama|chame|chamar|pode chamar|pode passar|pode transferir|quero a|quero o|queria a|queria o|preciso do|preciso da|voltar para|voltar pra|voltar pro|volta para|volta pra|volta pro|passa para|passa pra|passa pro|passe para|passe pra|passe pro|me passa|transfere para|transfere pra|transfere pro|transfira para|transfira pra|transfira pro|cade|coloca o|coloca a|bota o|bota a)\b/gi;
+
+function findMemberMentionInFragment(
+  fragment: string,
+  members: readonly InstanceTeamMember[],
+): { member: InstanceTeamMember; matchedValue: string; reason: string } | null {
+  const strippedFragment = fragment.replace(/^[!?.,;:\s]+|[!?.,;:\s]+$/g, "");
+  const fragmentWords = fragment
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 5 && !SWITCH_STOPWORDS.has(w) && !GENERIC_AGENT_TOKENS.has(w));
+
+  for (const member of members) {
+    if (
+      member.role === "entry" &&
+      (/\b(?:recepcao|secretaria|atendimento)\b/i.test(fragment) ||
+        /^(?:recepcao|secretaria)$/.test(strippedFragment))
+    ) {
+      return {
+        member,
+        matchedValue: "recepcao",
+        reason: "solicitação direta de retorno à recepção",
+      };
+    }
+
+    const tokens = extractAgentNameTokens(member);
+    for (const token of tokens) {
+      const fuzzyWordMatch = fragmentWords.some((word) => levenshteinWithinOne(word, token));
+      if (matchesKeywordWithBoundaries(fragment, token) || fuzzyWordMatch) {
+        return {
+          member,
+          matchedValue: token,
+          reason: `solicitação direta por "${token}"`,
+        };
+      }
+    }
+  }
+  return null;
+}
+
 export function matchExplicitAgentSwitch(params: {
   messageText: string;
   currentAgentId: string | null | undefined;
@@ -295,12 +335,38 @@ export function matchExplicitAgentSwitch(params: {
     return null;
   }
 
-  const candidates = [...params.team]
-    .filter((m) => m.isEnabled && m.status === "active" && m.agentId !== params.currentAgentId)
+  const activeTeam = [...params.team]
+    .filter((m) => m.isEnabled && m.status === "active")
     .sort((a, b) => a.priority - b.priority);
+  const candidates = activeTeam.filter((m) => m.agentId !== params.currentAgentId);
 
   if (candidates.length === 0) {
     return null;
+  }
+
+  // Prioritize the agent explicitly requested AFTER the last transfer/callout verb,
+  // including checking whether the user already asked for `currentAgentId`
+  // (e.g. "ok Bruno quero falar com o Marcos" while already on `marcos` stays on `marcos`).
+  const phraseMatches = Array.from(normalizedMsg.matchAll(STRONG_SWITCH_PHRASE_RE));
+  const lastPhraseMatch = phraseMatches[phraseMatches.length - 1];
+  if (lastPhraseMatch && typeof lastPhraseMatch.index === "number") {
+    const afterTarget = normalizedMsg
+      .slice(lastPhraseMatch.index + lastPhraseMatch[0].length)
+      .trim();
+    if (afterTarget) {
+      const directedMatch = findMemberMentionInFragment(afterTarget, activeTeam);
+      if (directedMatch) {
+        if (directedMatch.member.agentId === params.currentAgentId) {
+          return null;
+        }
+        return {
+          member: directedMatch.member,
+          matchedBy: "keyword",
+          matchedValue: directedMatch.matchedValue,
+          reason: directedMatch.reason,
+        };
+      }
+    }
   }
 
   const strippedMsg = normalizedMsg.replace(/^[!?.,;:\s]+|[!?.,;:\s]+$/g, "");

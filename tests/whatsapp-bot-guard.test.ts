@@ -50,6 +50,10 @@ describe("Protecao Anti-Bot / Anti-Loop (3 camadas)", () => {
         .blocked,
     ).toBe(false);
 
+    expect(
+      detectAutomatedBotSignature("Qual o número de protocolo do meu agendamento?").blocked,
+    ).toBe(false);
+
     expect(detectAutomatedBotSignature("Ok, obrigado!").blocked).toBe(false);
   });
 
@@ -101,59 +105,62 @@ describe("Protecao Anti-Bot / Anti-Loop (3 camadas)", () => {
     ).toBe(false);
   });
 
-  it("Camada 2: detecta ping-pong rapido e zera contagem se um humano assumiu no meio", () => {
+  it("Camada 2: bloqueia apenas loop extremo de robô (<6s, 8+ trocas em 2min), protege humanos e contatos pessoais", () => {
     const nowMs = Date.UTC(2026, 11, 14, 15, 0, 0);
     const iso = (secAgo: number) => new Date(nowMs - secAgo * 1000).toISOString();
 
-    const pingPong: RecentConversationMessage[] = [
+    // Conversa humana normal (4 trocas em ~2 min com intervalo de 15s) NÃO deve ser bloqueada
+    const normalHumanChat: RecentConversationMessage[] = [
+      { direction: "inbound", sender_type: "contact", content: "Oi", created_at: iso(110) },
+      { direction: "outbound", sender_type: "ai", content: "Olá!", created_at: iso(100) },
       {
         direction: "inbound",
         sender_type: "contact",
-        content: "Olá sistema A",
-        created_at: iso(110),
-      },
-      {
-        direction: "outbound",
-        sender_type: "ai",
-        content: "Olá, bem-vindo!",
-        created_at: iso(100),
-      },
-      {
-        direction: "inbound",
-        sender_type: "contact",
-        content: "Entendido item 1",
+        content: "Quero saber preço",
         created_at: iso(85),
       },
-      {
-        direction: "outbound",
-        sender_type: "ai",
-        content: "Certo, obrigado!",
-        created_at: iso(75),
-      },
+      { direction: "outbound", sender_type: "ai", content: "Temos planos...", created_at: iso(75) },
+      { direction: "inbound", sender_type: "contact", content: "Tem teste?", created_at: iso(60) },
+      { direction: "outbound", sender_type: "ai", content: "Sim!", created_at: iso(50) },
       {
         direction: "inbound",
         sender_type: "contact",
-        content: "Entendido item 2",
-        created_at: iso(60),
-      },
-      {
-        direction: "outbound",
-        sender_type: "ai",
-        content: "Qualquer coisa chame!",
-        created_at: iso(50),
-      },
-      {
-        direction: "inbound",
-        sender_type: "contact",
-        content: "Entendido item 3",
+        content: "Qual dia livre?",
         created_at: iso(35),
       },
-      { direction: "outbound", sender_type: "ai", content: "Até logo!", created_at: iso(20) },
+      { direction: "outbound", sender_type: "ai", content: "Terça às 14h.", created_at: iso(20) },
     ];
+    expect(
+      detectConversationLoop({
+        currentText: "Fechado",
+        recentMessages: normalHumanChat,
+        nowMs,
+      }).blocked,
+    ).toBe(false);
+
+    // Loop extremo de robô-vs-robô: 8+ entradas e 8+ saídas IA em <2 min com intervalo médio <6s
+    const extremePingPong: RecentConversationMessage[] = [];
+    for (let i = 0; i < 8; i += 1) {
+      const sec = 80 - i * 10;
+      extremePingPong.push(
+        {
+          direction: "inbound",
+          sender_type: "contact",
+          content: `Auto item ${i}`,
+          created_at: iso(sec),
+        },
+        {
+          direction: "outbound",
+          sender_type: "ai",
+          content: `Auto reply ${i}`,
+          created_at: iso(sec - 4),
+        },
+      );
+    }
 
     const burstVerdict = detectConversationLoop({
-      currentText: "Entendido item 4",
-      recentMessages: pingPong,
+      currentText: "Auto item 8",
+      recentMessages: extremePingPong,
       nowMs,
     });
     expect(burstVerdict.blocked).toBe(true);
@@ -161,20 +168,30 @@ describe("Protecao Anti-Bot / Anti-Loop (3 camadas)", () => {
       expect(burstVerdict.kind).toBe("ping_pong_burst");
     }
 
+    // Contatos pessoais têm skipBurstCheck = true
+    expect(
+      detectConversationLoop({
+        currentText: "Auto item 8",
+        recentMessages: extremePingPong,
+        nowMs,
+        skipBurstCheck: true,
+      }).blocked,
+    ).toBe(false);
+
     // If a human agent intervened recently, earlier burst is reset
     const withHumanInMiddle: RecentConversationMessage[] = [
-      ...pingPong.slice(0, 6),
+      ...extremePingPong.slice(0, 10),
       {
         direction: "outbound",
         sender_type: "human",
         content: "Oi, assumi aqui!",
-        created_at: iso(30),
+        created_at: iso(32),
       },
-      ...pingPong.slice(6),
+      ...extremePingPong.slice(10),
     ];
     expect(
       detectConversationLoop({
-        currentText: "Entendido item 4",
+        currentText: "Auto item 8",
         recentMessages: withHumanInMiddle,
         nowMs,
       }).blocked,

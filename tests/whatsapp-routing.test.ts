@@ -431,6 +431,24 @@ describe("lib/whatsapp/routing", () => {
           team: teamWithNames,
         })?.member.agentId,
       ).toBe("ag-marcos");
+
+      expect(
+        matchExplicitAgentSwitch({
+          messageText: "ok Bruno quero falar com o Marcos",
+          currentAgentId: "ag-marcos",
+          isPersonalContactMode: false,
+          team: teamWithNames,
+        }),
+      ).toBeNull();
+
+      expect(
+        matchExplicitAgentSwitch({
+          messageText: "ok Bruno quero falar com o Marcos",
+          currentAgentId: "ag-bruno",
+          isPersonalContactMode: false,
+          team: teamWithNames,
+        })?.member.agentId,
+      ).toBe("ag-marcos");
     });
   });
 });

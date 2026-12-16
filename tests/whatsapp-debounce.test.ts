@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   agendarRespostaComDebounce,
+  cancelarDebounceWhatsApp,
   clearWhatsAppDebounceForTests,
   getWhatsAppDebounceMs,
 } from "@/lib/whatsapp/debounce";
@@ -64,5 +65,57 @@ describe("agendarRespostaComDebounce", () => {
 
     expect(fnA).toHaveBeenCalledTimes(1);
     expect(fnB).toHaveBeenCalledTimes(1);
+  });
+
+  it("serializes runs per contact and coalesces messages arriving mid-flight", async () => {
+    vi.useFakeTimers();
+    const calls: string[] = [];
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+
+    agendarRespostaComDebounce("org1:seq", 500, async () => {
+      calls.push("start:1");
+      await firstGate;
+      calls.push("end:1");
+    });
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(calls).toEqual(["start:1"]);
+
+    // Two new messages arrive while first execution is still running -> should NOT overlap
+    agendarRespostaComDebounce("org1:seq", 500, async () => {
+      calls.push("run:stale");
+    });
+    agendarRespostaComDebounce("org1:seq", 500, async () => {
+      calls.push("run:consolidated");
+    });
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(calls).toEqual(["start:1"]);
+
+    // Release first run -> queued run fires shortly after and coalesces into 1
+    releaseFirst();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(calls).toEqual(["start:1", "end:1", "run:consolidated"]);
+
+    // cancelarDebounceWhatsApp also cancels a mid-flight queued follow-up
+    let releaseSecond!: () => void;
+    const secondGate = new Promise<void>((resolve) => {
+      releaseSecond = resolve;
+    });
+    agendarRespostaComDebounce("org1:cancel", 300, async () => {
+      calls.push("start:cancel");
+      await secondGate;
+    });
+    await vi.advanceTimersByTimeAsync(300);
+    agendarRespostaComDebounce("org1:cancel", 300, async () => {
+      calls.push("should-not-run");
+    });
+    expect(cancelarDebounceWhatsApp("org1:cancel")).toBe(true);
+    releaseSecond();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(calls).not.toContain("should-not-run");
   });
 });

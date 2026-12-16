@@ -4,7 +4,7 @@ import { GEMINI_FREE_FALLBACK_CHAIN } from "./catalog";
 import { resolveModel } from "./resolve";
 import type { ResolvedModel } from "./types";
 
-const TRANSIENT_STATUS_CODES = new Set([429, 502, 503, 504]);
+const TRANSIENT_STATUS_CODES = new Set([408, 429, 502, 503, 504]);
 
 const TRANSIENT_PROVIDER_PHRASES = [
   "429",
@@ -20,6 +20,10 @@ const TRANSIENT_PROVIDER_PHRASES = [
   "temporarily unavailable",
   "try again later",
   "unavailable",
+  "timed out",
+  "timeout",
+  "step timeout",
+  "aborted due to timeout",
 ];
 
 /**
@@ -38,6 +42,7 @@ export function isTransientProviderError(err: unknown, visited = new Set<unknown
   visited.add(err);
 
   const anyErr = err as {
+    name?: string;
     statusCode?: number;
     status?: number;
     message?: string;
@@ -45,6 +50,9 @@ export function isTransientProviderError(err: unknown, visited = new Set<unknown
     lastError?: unknown;
     errors?: unknown[];
   };
+  if (anyErr.name === "TimeoutError") {
+    return true;
+  }
   if (
     (typeof anyErr.statusCode === "number" && TRANSIENT_STATUS_CODES.has(anyErr.statusCode)) ||
     (typeof anyErr.status === "number" && TRANSIENT_STATUS_CODES.has(anyErr.status))

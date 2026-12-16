@@ -47,8 +47,8 @@ const STRONG_BOT_PHRASES = [
   "para encerrar o atendimento",
   "para falar com um atendente, digite",
   "para falar com um atendente digite",
-  "protocolo de atendimento",
-  "numero de protocolo",
+  "seu protocolo de atendimento",
+  "numero de protocolo:",
   "seu codigo de verificacao",
   "codigo de verificacao",
 ] as const;
@@ -131,6 +131,7 @@ export function detectConversationLoop(params: {
   currentText: string;
   recentMessages: readonly RecentConversationMessage[];
   nowMs?: number;
+  skipBurstCheck?: boolean;
 }): BotGuardVerdict {
   const nowMs = params.nowMs ?? Date.now();
   const normalizedCurrent = normalizeBotGuardText(params.currentText);
@@ -172,35 +173,39 @@ export function detectConversationLoop(params: {
     }
   }
 
-  // 2) Rapid alternating ping-pong within 3 minutes without any human intervention
-  const window3m = window10m.filter((m) => nowMs - m.ts <= 3 * 60_000);
-  if (window3m.length >= 8) {
+  // 2) Rapid alternating ping-pong burst within 2 minutes (bot-vs-bot speed only: 8+ each side, <6s avg gap)
+  if (params.skipBurstCheck) {
+    return { blocked: false };
+  }
+
+  const window2m = window10m.filter((m) => nowMs - m.ts <= 2 * 60_000);
+  if (window2m.length >= 16) {
     // Only analyze messages strictly after the last human reply
     let startIdx = 0;
-    for (let i = window3m.length - 1; i >= 0; i -= 1) {
-      const msg = window3m[i];
+    for (let i = window2m.length - 1; i >= 0; i -= 1) {
+      const msg = window2m[i];
       if (msg && msg.sender_type === "human") {
         startIdx = i + 1;
         break;
       }
     }
 
-    const slice = window3m.slice(startIdx);
+    const slice = window2m.slice(startIdx);
     const aiCount = slice.filter(
       (m) => m.direction === "outbound" && m.sender_type === "ai",
     ).length;
     const inboundCount = slice.filter((m) => m.direction === "inbound").length;
 
-    if (aiCount >= 4 && inboundCount >= 4) {
+    if (aiCount >= 8 && inboundCount >= 8) {
       const first = slice[0];
       const last = slice[slice.length - 1];
       const avgGapMs =
         first && last && slice.length > 1 ? (last.ts - first.ts) / (slice.length - 1) : 60_000;
-      if (avgGapMs < 35_000) {
+      if (avgGapMs < 6_000) {
         return {
           blocked: true,
           kind: "ping_pong_burst",
-          reason: `Loop rápido detectado (${inboundCount} entradas e ${aiCount} respostas IA em menos de 3 min)`,
+          reason: `Loop extremo detectado (${inboundCount} entradas e ${aiCount} respostas IA em menos de 2 min)`,
         };
       }
     }

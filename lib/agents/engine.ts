@@ -385,12 +385,27 @@ function audienciaDoGatilho(triggerKind: AgentTriggerKind, role: OrgRole): Budge
  * para: parar por um número que não existe seria cortar execução que talvez
  * nem esteja cara. Nesse caso quem limita continua sendo `max_steps`.
  */
+const HANDOFF_TOOL_NAMES = new Set(["transferir-agente", "devolver-recepcao"]);
+
 export function montarParadas(
   // Só o que ela usa de verdade: assim dá pra testar a parada por custo sem
   // montar uma execução inteira.
-  p: Pick<PreparedAgentRun, "maxSteps" | "maxRunCostMicros" | "recorder">,
+  p: Pick<PreparedAgentRun, "maxSteps" | "maxRunCostMicros" | "recorder"> & {
+    stopOnHandoffTool?: boolean;
+  },
 ): StopCondition<ToolSet>[] {
   const paradas: StopCondition<ToolSet>[] = [stepCountIs(p.maxSteps)];
+  if (p.stopOnHandoffTool) {
+    paradas.push(({ steps }) => {
+      const lastStep = steps[steps.length - 1];
+      if (!lastStep?.toolResults?.length) return false;
+      return lastStep.toolResults.some((res) => {
+        if (!HANDOFF_TOOL_NAMES.has(res.toolName)) return false;
+        const out = res.output as Record<string, unknown> | undefined;
+        return out?.sucesso === true || out?.transferred === true;
+      });
+    });
+  }
   const teto = p.maxRunCostMicros;
   if (teto === null) return paradas;
 
@@ -760,14 +775,20 @@ export async function runAgent(params: RunAgentParams): Promise<AgentRunOutcome>
           ...(providerOptions ? { providerOptions } : {}),
           // O número de passos E o teto de gasto por execução, no mesmo lugar —
           // ver `montarParadas`.
-          stopWhen: montarParadas(p),
+          stopWhen: montarParadas({
+            ...p,
+            stopOnHandoffTool: params.triggerKind === "webhook",
+          }),
           // Anti-jailbreak: nem quem chama a função consegue enfiar uma instrução
           // de sistema no meio das mensagens.
           allowSystemInMessages: false,
           temperature: agent.temperature,
           maxOutputTokens: agent.max_output_tokens,
           abortSignal: p.signal,
-          timeout: { totalMs: p.timeoutMs },
+          timeout:
+            params.triggerKind === "webhook"
+              ? { totalMs: Math.min(p.timeoutMs, 60_000), stepMs: 25_000 }
+              : { totalMs: p.timeoutMs },
           experimental_onStepStart: () => {
             p.recorder.markModelStepStart();
           },

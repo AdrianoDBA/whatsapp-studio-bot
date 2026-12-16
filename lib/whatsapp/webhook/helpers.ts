@@ -44,18 +44,29 @@ export async function pausarPorBotLoop(
     lastLoopAlertAt: string | null | undefined;
   },
   reason: string,
+  opts?: { pauseMinutes?: number | null },
 ): Promise<void> {
   cancelarDebounceWhatsApp(params.debounceKey);
+
+  const pauseMinutes =
+    typeof opts?.pauseMinutes === "number" &&
+    Number.isFinite(opts.pauseMinutes) &&
+    opts.pauseMinutes > 0
+      ? Math.trunc(opts.pauseMinutes)
+      : null;
+  const pausedUntilIso = pauseMinutes
+    ? new Date(Date.now() + pauseMinutes * 60_000).toISOString()
+    : null;
 
   await pool.query(
     `UPDATE public.whatsapp_conversations
      SET bot_paused = true,
-         bot_paused_until = NULL,
+         bot_paused_until = $4,
          pause_reason = 'bot_loop',
          pause_detail = $1,
          updated_at = now()
      WHERE id = $2 AND organization_id = $3`,
-    [reason.slice(0, 240), params.conversationId, params.organizationId],
+    [reason.slice(0, 240), params.conversationId, params.organizationId, pausedUntilIso],
   );
 
   const lastAlertMs = params.lastLoopAlertAt ? Date.parse(params.lastLoopAlertAt) : 0;
@@ -73,6 +84,9 @@ export async function pausarPorBotLoop(
   if (alertClaim.rows.length === 0) return;
 
   const label = params.contactName?.trim() || params.contactPhone;
+  const durationLine = pauseMinutes
+    ? `O bot ficou em silêncio e foi pausado por ${pauseMinutes} minutos (reativa automaticamente depois).`
+    : "O bot ficou em silêncio e foi pausado nessa conversa para evitar vai-e-vem de respostas.";
   await notificarDonoWhatsApp({
     organizationId: params.organizationId,
     kind: "handoff",
@@ -82,8 +96,8 @@ export async function pausarPorBotLoop(
       `Contato: *${label}* (+${params.contactPhone})`,
       `Motivo: ${reason}`,
       "",
-      "O bot ficou em silêncio e foi pausado nessa conversa para evitar vai-e-vem de respostas.",
-      `• Para reativar: envie \`/bot ${params.contactPhone}\` aqui no seu chat pessoal`,
+      durationLine,
+      `• Para reativar agora: envie \`/bot ${params.contactPhone}\` aqui no seu chat pessoal`,
       `• Para silenciar sempre: envie \`/silenciar ${params.contactPhone}\` ou clique em *"Silenciar sempre"* na Inbox.`,
     ].join("\n"),
   }).catch((err) => logError("whatsapp.botLoopAlert", err));

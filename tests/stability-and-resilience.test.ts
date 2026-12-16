@@ -55,6 +55,11 @@ describe("Estabilidade e Resiliência E2E", () => {
       );
       expect(isTransientProviderError(retryErr)).toBe(true);
       expect(isTransientProviderError(new Error("Invalid API key provided"))).toBe(false);
+
+      const timeoutErr = Object.assign(new Error("The operation timed out."), {
+        name: "TimeoutError",
+      });
+      expect(isTransientProviderError(timeoutErr)).toBe(true);
     });
 
     it("troca automaticamente para gemini-3.1-flash-lite quando gemini-3.5-flash-lite falha com 503", async () => {
