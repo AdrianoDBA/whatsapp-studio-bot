@@ -2,12 +2,34 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   agendarRespostaComDebounce,
   clearWhatsAppDebounceForTests,
+  getWhatsAppDebounceMs,
 } from "@/lib/whatsapp/debounce";
 
 describe("agendarRespostaComDebounce", () => {
+  const origDebounceEnv = process.env.WHATSAPP_DEBOUNCE_MS;
+
   afterEach(() => {
     clearWhatsAppDebounceForTests();
     vi.useRealTimers();
+    if (origDebounceEnv === undefined) {
+      delete process.env.WHATSAPP_DEBOUNCE_MS;
+    } else {
+      process.env.WHATSAPP_DEBOUNCE_MS = origDebounceEnv;
+    }
+  });
+
+  it("defaults getWhatsAppDebounceMs to 1000ms and respects env overrides", () => {
+    delete process.env.WHATSAPP_DEBOUNCE_MS;
+    expect(getWhatsAppDebounceMs()).toBe(1000);
+
+    process.env.WHATSAPP_DEBOUNCE_MS = "2500";
+    expect(getWhatsAppDebounceMs()).toBe(2500);
+
+    process.env.WHATSAPP_DEBOUNCE_MS = "invalid";
+    expect(getWhatsAppDebounceMs()).toBe(1000);
+
+    process.env.WHATSAPP_DEBOUNCE_MS = "60000";
+    expect(getWhatsAppDebounceMs()).toBe(15_000);
   });
 
   it("coalesces consecutive messages from the same contact into a single run", async () => {

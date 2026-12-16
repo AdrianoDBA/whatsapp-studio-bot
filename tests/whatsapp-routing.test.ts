@@ -357,6 +357,33 @@ describe("lib/whatsapp/routing", () => {
           team: teamWithNames,
         })?.member.agentId,
       ).toBe("ag-marcos");
+
+      expect(
+        matchExplicitAgentSwitch({
+          messageText: "Chame a Clara",
+          currentAgentId: "ag-bruno",
+          isPersonalContactMode: false,
+          team: teamWithNames,
+        })?.member.agentId,
+      ).toBe("ag-clara");
+
+      expect(
+        matchExplicitAgentSwitch({
+          messageText: "Pode chamar o Marcos por favor",
+          currentAgentId: "ag-bruno",
+          isPersonalContactMode: false,
+          team: teamWithNames,
+        })?.member.agentId,
+      ).toBe("ag-marcos");
+
+      expect(
+        matchExplicitAgentSwitch({
+          messageText: "Quero a Clara",
+          currentAgentId: "ag-bruno",
+          isPersonalContactMode: false,
+          team: teamWithNames,
+        })?.member.agentId,
+      ).toBe("ag-clara");
     });
 
     it("não troca em mensagens normais nem no modo de contato pessoal", () => {

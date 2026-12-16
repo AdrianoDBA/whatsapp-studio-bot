@@ -291,7 +291,7 @@ export async function executeDebouncedWhatsAppReply(ctx: DebouncedReplyContext):
       return;
     }
 
-    const [servicesRes, historyRes] = await Promise.all([
+    const [servicesRes, historyRes, imp] = await Promise.all([
       innerPool.query(
         `SELECT name, description, price_cents, duration_minutes, is_addon
          FROM public.service_items
@@ -304,9 +304,14 @@ export async function executeDebouncedWhatsAppReply(ctx: DebouncedReplyContext):
          FROM public.whatsapp_messages
          WHERE conversation_id = $1
          ORDER BY created_at DESC
-         LIMIT 14`,
+         LIMIT 8`,
         [conversation.id],
       ),
+      createImpersonatedClient({
+        jobId: "",
+        userId: runAsUserId,
+        organizationId: org.id,
+      }),
     ]);
 
     const rawHistoryRows = historyRes.rows.reverse() as Array<{
@@ -459,12 +464,6 @@ export async function executeDebouncedWhatsAppReply(ctx: DebouncedReplyContext):
         },
       };
     };
-
-    const imp = await createImpersonatedClient({
-      jobId: "",
-      userId: runAsUserId,
-      organizationId: org.id,
-    });
 
     let respostaTexto = "";
     let runId: string | null = null;
@@ -648,12 +647,12 @@ export async function executeDebouncedWhatsAppReply(ctx: DebouncedReplyContext):
       sessionKey: replySessionKey,
     });
 
-    await enviarPresencaWhatsApp({
+    void enviarPresencaWhatsApp({
       organizationId: org.id,
       to: from,
       state: "paused",
       sessionKey: replySessionKey,
-    });
+    }).catch(() => {});
 
     if (!envio.ok) {
       logError("whatsapp.sendReplyFailed", new Error(envio.error));

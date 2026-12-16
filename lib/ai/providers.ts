@@ -16,6 +16,7 @@
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createOpenAI } from "@ai-sdk/openai";
+import type { SharedV3ProviderOptions } from "@ai-sdk/provider";
 import { appConfig } from "@/config/app.config";
 import { appUrlFromEnv } from "@/lib/env";
 import type { AiProviderName, EmbeddingModel, EmbeddingProviderName, LanguageModel } from "./types";
@@ -86,6 +87,26 @@ export function buildLanguageModel(input: BuildLanguageModelInput): LanguageMode
       return google(providerModelId);
     }
   }
+}
+
+export function opcoesDeLinguagem(
+  provider: AiProviderName,
+  providerModelId: string,
+  opts?: { lowLatency?: boolean },
+): SharedV3ProviderOptions | undefined {
+  if (!opts?.lowLatency) return undefined;
+  // Para webhooks em tempo real (ex.: WhatsApp), Gemini 3.x com thinking "minimal"
+  // reduz drasticamente a latência sem desligar o uso de ferramentas.
+  if (provider === "google" && /^gemini-3/i.test(providerModelId)) {
+    return {
+      google: {
+        thinkingConfig: {
+          thinkingLevel: "minimal",
+        },
+      },
+    };
+  }
+  return undefined;
 }
 
 // ---------------------------------------------------------------------------

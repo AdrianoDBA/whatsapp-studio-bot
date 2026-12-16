@@ -1,8 +1,8 @@
 const pendingTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; seq: number }>();
 
 export function getWhatsAppDebounceMs(): number {
-  const raw = Number(process.env.WHATSAPP_DEBOUNCE_MS ?? "3500");
-  if (!Number.isFinite(raw) || raw < 0) return 3500;
+  const raw = Number(process.env.WHATSAPP_DEBOUNCE_MS ?? "1000");
+  if (!Number.isFinite(raw) || raw < 0) return 1000;
   return Math.min(raw, 15_000);
 }
 

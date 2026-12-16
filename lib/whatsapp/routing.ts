@@ -227,7 +227,7 @@ export function matchExplicitAgentSwitch(params: {
 
   const strippedMsg = normalizedMsg.replace(/^[!?.,;:\s]+|[!?.,;:\s]+$/g, "");
   const hasSwitchPhrase =
-    /^(?:oi|ola|ei|alo|fala|chama|quero falar com|queria falar com|falar com|voltar para|voltar pra|volta para|volta pra|passa para|passa pra|passa pro|transfere para|transfere pra|transfere pro|cade)\b/i.test(
+    /^(?:oi|ola|ei|alo|fala|fale|chama|chame|chamar|pode chamar|pode passar|pode transferir|quero a|quero o|quero falar com|queria falar com|queria a|queria o|falar com|voltar para|voltar pra|voltar pro|volta para|volta pra|volta pro|passa para|passa pra|passa pro|passe para|passe pra|passe pro|me passa|transfere para|transfere pra|transfere pro|transfira para|transfira pra|transfira pro|cade)\b/i.test(
       normalizedMsg,
     );
 

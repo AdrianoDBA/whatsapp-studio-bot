@@ -546,12 +546,12 @@ export async function POST(req: Request) {
           return;
         }
 
-        await enviarPresencaWhatsApp({
+        void enviarPresencaWhatsApp({
           organizationId: org.id,
           to: from,
           state: "composing",
           sessionKey: activeSessionKey,
-        });
+        }).catch(() => {});
 
         agendarRespostaComDebounce(debounceKey, getWhatsAppDebounceMs(), () =>
           executeDebouncedWhatsAppReply({

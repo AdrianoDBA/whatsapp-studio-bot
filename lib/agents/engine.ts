@@ -38,6 +38,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { generateText, type ModelMessage, type StopCondition, stepCountIs, type ToolSet } from "ai";
 import { calcCostMicrosById, extractProviderCostMicros } from "@/lib/ai/cost";
 import { isAiConfigError } from "@/lib/ai/errors";
+import { opcoesDeLinguagem } from "@/lib/ai/providers";
 import { withGeminiFreeFallback } from "@/lib/ai/rate-limit-guard";
 import { resolveModel } from "@/lib/ai/resolve";
 import type { ResolvedModel } from "@/lib/ai/types";
@@ -228,7 +229,7 @@ function montarMensagens(input: AgentRunInput): ModelMessage[] {
   if (input.data !== undefined && input.data !== null) {
     let texto: string;
     try {
-      texto = JSON.stringify(input.data, null, 2) ?? "";
+      texto = JSON.stringify(input.data) ?? "";
     } catch {
       texto = "";
     }
@@ -745,12 +746,18 @@ export async function runAgent(params: RunAgentParams): Promise<AgentRunOutcome>
       organizationId: params.organization.id,
       supabase: params.supabase,
       signal: p.signal,
-      execute: (activeModel) =>
-        generateText({
+      execute: (activeModel) => {
+        const providerOptions = opcoesDeLinguagem(
+          activeModel.provider,
+          activeModel.entry.providerModelId,
+          { lowLatency: params.triggerKind === "webhook" },
+        );
+        return generateText({
           model: activeModel.model,
           system: p.system,
           messages: p.messages,
           tools: p.tools,
+          ...(providerOptions ? { providerOptions } : {}),
           // O número de passos E o teto de gasto por execução, no mesmo lugar —
           // ver `montarParadas`.
           stopWhen: montarParadas(p),
@@ -774,7 +781,8 @@ export async function runAgent(params: RunAgentParams): Promise<AgentRunOutcome>
 
             await p.recorder.recordModelStep(step);
           },
-        }),
+        });
+      },
     });
 
     if (fallbackWarning) {
