@@ -95,9 +95,9 @@ export function opcoesDeLinguagem(
   opts?: { lowLatency?: boolean },
 ): SharedV3ProviderOptions | undefined {
   if (!opts?.lowLatency) return undefined;
-  // Para webhooks em tempo real (ex.: WhatsApp), Gemini 3.x com thinking "minimal"
-  // reduz drasticamente a latência sem desligar o uso de ferramentas.
-  if (provider === "google" && /^gemini-3/i.test(providerModelId)) {
+  // Para webhooks em tempo real (ex.: WhatsApp), Gemini 3.x Flash-Lite aceita
+  // thinkingLevel "minimal" (modelos Flash completos rejeitam com HTTP 400).
+  if (provider === "google" && /^gemini-3(?:\.\d+)?-flash-lite/i.test(providerModelId)) {
     return {
       google: {
         thinkingConfig: {

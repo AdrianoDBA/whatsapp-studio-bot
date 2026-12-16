@@ -180,13 +180,13 @@ describe("DEFAULT_MODEL_ID e pickDefaultModelId", () => {
     expect(entry).not.toBeNull();
     expect(entry?.recommended).toBe(true);
     expect(entry?.freeTier).toBe(true);
-    expect(DEFAULT_MODEL_ID).toBe("google:gemini-3.5-flash-lite");
+    expect(DEFAULT_MODEL_ID).toBe("google:gemini-3.1-flash-lite");
   });
 
   test.each([
-    [["openrouter", "anthropic", "openai", "google"], "google:gemini-3.5-flash-lite"],
+    [["openrouter", "anthropic", "openai", "google"], "google:gemini-3.1-flash-lite"],
     [["openrouter", "anthropic", "openai"], "openrouter:google/gemini-3.7-flash"],
-    [["anthropic", "google", "openai"], "google:gemini-3.5-flash-lite"],
+    [["anthropic", "google", "openai"], "google:gemini-3.1-flash-lite"],
     [["anthropic", "openai"], "openai:gpt-5.6-luna"],
     [["anthropic"], "anthropic:claude-haiku-4-5"],
   ])("com %j escolhe %s", (provedores, esperado) => {

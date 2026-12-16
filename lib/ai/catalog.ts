@@ -44,9 +44,9 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
     id: "google:gemini-3.1-flash-lite",
     provider: "google",
     providerModelId: "gemini-3.1-flash-lite",
-    label: "Gemini 3.1 Flash-Lite (Gratuito)",
+    label: "Gemini 3.1 Flash-Lite (Padrão Gratuito)",
     description:
-      "Ultrarrápido e com maior cota gratuita diária no Google AI Studio. Ideal como fallback de alto volume.",
+      "Modelo padrão oficial: ultrarrápido (~2s) e com maior cota gratuita diária no Google AI Studio.",
     contextWindow: 1_048_576,
     maxOutputTokens: 65_536,
     inputMicrosPerMillion: 100_000,
@@ -56,7 +56,7 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
     recommended: true,
     pricedAt: CONFERIDO_EM,
     freeTier: true,
-    freeTierNote: "Gratuito no Google AI Studio (cota diária generosa sem cartão).",
+    freeTierNote: "Gratuito e ultrarrápido no Google AI Studio (cota diária generosa sem cartão).",
   },
   {
     id: "google:gemini-3.8-flash",
@@ -129,9 +129,9 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
     id: "google:gemini-3.5-flash-lite",
     provider: "google",
     providerModelId: "gemini-3.5-flash-lite",
-    label: "Gemini 3.5 Flash-Lite (Padrão Gratuito)",
+    label: "Gemini 3.5 Flash-Lite (Gratuito)",
     description:
-      "Modelo padrão oficial: gratuito no Google AI Studio, ultrarrápido (~2s) em português, RAG e ferramentas.",
+      "Gratuito no Google AI Studio com bom equilíbrio em português, RAG e ferramentas (fallback automático).",
     contextWindow: 1_048_576,
     maxOutputTokens: 65_536,
     inputMicrosPerMillion: 300_000,
@@ -141,7 +141,7 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
     recommended: true,
     pricedAt: CONFERIDO_EM,
     freeTier: true,
-    freeTierNote: "Gratuito e ultrarrápido no Google AI Studio (respostas e ferramentas em ~2s).",
+    freeTierNote: "Gratuito no Google AI Studio (usado como fallback de alta disponibilidade).",
   },
   {
     id: "google:gemini-3.7-flash",
@@ -330,18 +330,18 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
 ];
 
 /**
- * O modelo padrão do sistema: Google Gemini 3.5 Flash-Lite (faixa gratuita oficial
- * do Google AI Studio, baixa latência com tool calling), mantendo todos os demais
- * provedores selecionáveis no painel.
+ * O modelo padrão do sistema: Google Gemini 3.1 Flash-Lite (faixa gratuita oficial
+ * do Google AI Studio, menor latência com thinking minimal e tool calling),
+ * mantendo todos os demais provedores selecionáveis no painel.
  */
-export const DEFAULT_MODEL_ID: ModelId = "google:gemini-3.5-flash-lite";
+export const DEFAULT_MODEL_ID: ModelId = "google:gemini-3.1-flash-lite";
 
 /**
  * Cadeia de fallback automático entre modelos Gemini gratuitos quando ocorre pico 429.
  */
 export const GEMINI_FREE_FALLBACK_CHAIN: readonly ModelId[] = [
-  "google:gemini-3.5-flash-lite",
   "google:gemini-3.1-flash-lite",
+  "google:gemini-3.5-flash-lite",
   "google:gemini-3.8-flash",
 ];
 
@@ -371,7 +371,7 @@ export function listModelsByProvider(provider: AiProviderName): readonly ModelCa
  * gratuito vem em 1º lugar pra evitar custos iniciais desnecessários.
  */
 const PADRAO_POR_PROVEDOR: ReadonlyArray<{ provider: AiProviderName; modelId: ModelId }> = [
-  { provider: "google", modelId: "google:gemini-3.5-flash-lite" },
+  { provider: "google", modelId: "google:gemini-3.1-flash-lite" },
   { provider: "openrouter", modelId: "openrouter:google/gemini-3.7-flash" },
   { provider: "openai", modelId: "openai:gpt-5.6-luna" },
   { provider: "anthropic", modelId: "anthropic:claude-haiku-4-5" },

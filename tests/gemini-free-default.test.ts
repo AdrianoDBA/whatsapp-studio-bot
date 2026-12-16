@@ -1,14 +1,28 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_MODEL_ID, GEMINI_FREE_FALLBACK_CHAIN, getModel } from "@/lib/ai/catalog";
-import { isRateLimitError } from "@/lib/ai/rate-limit-guard";
 import { alterarModeloAgenteSchema } from "@/lib/agents/model-schema";
+import { DEFAULT_MODEL_ID, GEMINI_FREE_FALLBACK_CHAIN, getModel } from "@/lib/ai/catalog";
+import { opcoesDeLinguagem } from "@/lib/ai/providers";
+import { isRateLimitError } from "@/lib/ai/rate-limit-guard";
 
 describe("Padrão Gemini Gratuito + Guardião Anti-429 + Seletor Multi-Modelo", () => {
-  it("define Gemini 3.5 Flash-Lite gratuito como padrão do sistema", () => {
-    expect(DEFAULT_MODEL_ID).toBe("google:gemini-3.5-flash-lite");
+  it("define Gemini 3.1 Flash-Lite gratuito como padrão rápido do sistema", () => {
+    expect(DEFAULT_MODEL_ID).toBe("google:gemini-3.1-flash-lite");
     const entry = getModel(DEFAULT_MODEL_ID);
     expect(entry?.freeTier).toBe(true);
-    expect(GEMINI_FREE_FALLBACK_CHAIN).toContain("google:gemini-3.1-flash-lite");
+    expect(GEMINI_FREE_FALLBACK_CHAIN).toContain("google:gemini-3.5-flash-lite");
+  });
+
+  it("aplica thinkingLevel minimal apenas aos modelos Gemini 3.x Flash-Lite em baixa latência", () => {
+    expect(opcoesDeLinguagem("google", "gemini-3.1-flash-lite", { lowLatency: true })).toEqual({
+      google: { thinkingConfig: { thinkingLevel: "minimal" } },
+    });
+    expect(opcoesDeLinguagem("google", "gemini-3.5-flash-lite", { lowLatency: true })).toEqual({
+      google: { thinkingConfig: { thinkingLevel: "minimal" } },
+    });
+    expect(opcoesDeLinguagem("google", "gemini-3.8-flash", { lowLatency: true })).toBeUndefined();
+    expect(opcoesDeLinguagem("google", "gemini-3.7-flash", { lowLatency: true })).toBeUndefined();
+    expect(opcoesDeLinguagem("openai", "gpt-5.6-luna", { lowLatency: true })).toBeUndefined();
+    expect(opcoesDeLinguagem("google", "gemini-3.1-flash-lite")).toBeUndefined();
   });
 
   it("detecta erros 429 / RESOURCE_EXHAUSTED corretamente", () => {
