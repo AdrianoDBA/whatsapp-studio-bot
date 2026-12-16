@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   buildSecretaryPrompt,
-  TONE_OPTIONS,
   type SecretaryConfig,
+  TONE_OPTIONS,
 } from "@/lib/whatsapp/secretary-prompt";
 
 describe("Secretary Prompt Builder", () => {
@@ -46,5 +46,21 @@ describe("Secretary Prompt Builder", () => {
     expect(prompt).toContain("Secretária Virtual");
     expect(prompt).toContain("Minha Empresa");
     expect(prompt).toContain("Acolhedor");
+  });
+
+  it("orienta atendimento cordial para assuntos gerais e anotação de recados fora do escopo", () => {
+    const prompt = buildSecretaryPrompt(
+      {
+        assistantName: "Sofia",
+        companyName: "Empresa Modelo",
+        servicesText: "Consultoria Técnica",
+      },
+      "Empresa Modelo",
+    );
+    expect(prompt).toContain("assuntos gerais ou recados");
+    expect(prompt).toContain("Assuntos Gerais, Conversa e Anotação de Recados");
+    expect(prompt).toContain("salvar-registro");
+    expect(prompt).toContain("'anotacao'");
+    expect(prompt).toContain("solicitar-humano");
   });
 });
