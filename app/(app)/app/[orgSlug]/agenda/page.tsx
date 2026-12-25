@@ -19,6 +19,8 @@ export default async function AgendaPage({ params }: Props) {
     { data: agents },
     { data: rules },
     { data: blockedDates },
+    { data: ownerSettings },
+    { data: notifyInstances },
   ] = await Promise.all([
     supabase
       .from("appointments")
@@ -48,7 +50,31 @@ export default async function AgendaPage({ params }: Props) {
       .select("*")
       .eq("organization_id", org.id)
       .order("blocked_date", { ascending: true }),
+    supabase
+      .from("owner_personal_settings")
+      .select(
+        "owner_reminders_enabled, owner_reminder_minutes, owner_morning_briefing_enabled, owner_morning_briefing_time, ics_calendar_url, use_macos_calendar",
+      )
+      .eq("organization_id", org.id)
+      .maybeSingle(),
+    supabase
+      .from("whatsapp_instances")
+      .select("owner_notify_phone")
+      .eq("organization_id", org.id)
+      .not("owner_notify_phone", "is", null)
+      .limit(1),
   ]);
+
+  const initialOwnerSettings = {
+    ownerRemindersEnabled: ownerSettings?.owner_reminders_enabled ?? true,
+    ownerReminderMinutes: Array.isArray(ownerSettings?.owner_reminder_minutes)
+      ? ownerSettings.owner_reminder_minutes
+      : [60, 15],
+    ownerMorningBriefingEnabled: ownerSettings?.owner_morning_briefing_enabled ?? true,
+    ownerMorningBriefingTime: ownerSettings?.owner_morning_briefing_time ?? "08:00",
+    icsCalendarUrl: ownerSettings?.ics_calendar_url ?? "",
+    useMacosCalendar: ownerSettings?.use_macos_calendar ?? false,
+  };
 
   return (
     <AgendaClient
@@ -59,6 +85,8 @@ export default async function AgendaPage({ params }: Props) {
       initialRules={rules ?? []}
       initialBlockedDates={blockedDates ?? []}
       podeEditarHorarios={podeEditarHorarios}
+      initialOwnerSettings={initialOwnerSettings}
+      hasOwnerNotifyPhone={Boolean(notifyInstances?.[0]?.owner_notify_phone?.trim())}
     />
   );
 }

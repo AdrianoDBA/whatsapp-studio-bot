@@ -1,3 +1,4 @@
+import { executarLembretesAgendaDono } from "@/lib/automation/owner-agenda-reminders";
 import { systemPool } from "@/lib/automation/pg";
 import { logError } from "@/lib/logger";
 import { enviarMensagemWhatsApp } from "@/lib/whatsapp/send";
@@ -69,8 +70,16 @@ export async function executarRotinasWhatsApp(): Promise<{
   reminders24h: number;
   reminders2h: number;
   followups: number;
+  ownerMorningBriefings: number;
+  ownerAdvanceReminders: number;
 }> {
-  const stats = { reminders24h: 0, reminders2h: 0, followups: 0 };
+  const stats = {
+    reminders24h: 0,
+    reminders2h: 0,
+    followups: 0,
+    ownerMorningBriefings: 0,
+    ownerAdvanceReminders: 0,
+  };
   const pool = systemPool();
   const nowMs = Date.now();
 
@@ -235,6 +244,10 @@ export async function executarRotinasWhatsApp(): Promise<{
         );
       }
     }
+    // 3. Lembretes proativos da agenda pessoal do dono (resumo matinal + antecedências configuradas)
+    const ownerStats = await executarLembretesAgendaDono(pool);
+    stats.ownerMorningBriefings = ownerStats.morningBriefings;
+    stats.ownerAdvanceReminders = ownerStats.advanceReminders;
   } catch (err) {
     logError("whatsapp.routines", err);
   }

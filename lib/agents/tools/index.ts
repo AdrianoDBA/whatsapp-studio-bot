@@ -18,6 +18,7 @@ import type { RegisteredTool } from "../define-tool";
 import type { OrgRole } from "../types";
 import { buscarNaBase } from "./buscar-na-base";
 import { calcularOrcamento } from "./calcular-orcamento";
+import { consultarAgenda } from "./consultar-agenda";
 import { consultarDisponibilidade } from "./consultar-disponibilidade";
 import { consultarRegistros } from "./consultar-registros";
 import { devolverRecepcao } from "./devolver-recepcao";
@@ -26,6 +27,7 @@ import { enviarMensagemWhatsapp } from "./enviar-mensagem-whatsapp";
 import { executarComandoMac } from "./executar-comando-mac";
 import { executarTarefaComputador } from "./executar-tarefa-computador";
 import { gerenciarArquivosSandbox } from "./gerenciar-arquivos-sandbox";
+import { gerenciarCompromisso } from "./gerenciar-compromisso";
 import { listarCapacidadesMac } from "./listar-capacidades-mac";
 import { mandarEmail } from "./mandar-email";
 import { reservarHorario } from "./reservar-horario";
@@ -38,8 +40,10 @@ import { transferirAgente } from "./transferir-agente";
  */
 export const TOOL_REGISTRY: readonly RegisteredTool[] = [
   buscarNaBase,
+  consultarAgenda,
   consultarDisponibilidade,
   reservarHorario,
+  gerenciarCompromisso,
   calcularOrcamento,
   salvarRegistro,
   consultarRegistros,

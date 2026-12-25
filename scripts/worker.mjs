@@ -46,8 +46,8 @@ const TRABALHOS_AO_MESMO_TEMPO = 1;
 const PAUSA_COM_FILA_VAZIA_MS = 2_000;
 /** De quanto em quanto tempo ele olha os agendamentos vencidos. */
 const INTERVALO_DOS_AGENDAMENTOS_MS = 20_000;
-/** De quanto em quanto tempo ele verifica lembretes 24h/2h e follow-up no WhatsApp. */
-const INTERVALO_ROTINAS_WHATSAPP_MS = 300_000;
+/** De quanto em quanto tempo ele verifica lembretes da agenda do dono, 24h/2h e follow-up no WhatsApp. */
+const INTERVALO_ROTINAS_WHATSAPP_MS = 60_000;
 /** De quanto em quanto tempo ele recolhe trabalho preso. */
 const INTERVALO_DA_FAXINA_MS = 60_000;
 /** Quanto tempo ele espera a resposta do site antes de desistir daquele pedido. */

@@ -42,6 +42,8 @@
  * ⚠️ FALA COM O BANCO (grava o passo). Não importe de componente `"use client"`.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { addDaysIso, loadUnifiedOwnerAgenda } from "@/lib/agenda/unified-calendar";
+import { systemPool } from "@/lib/automation/pg";
 import { executarReceitaLocal } from "@/lib/computer/executor";
 import {
   type CommandLevel,
@@ -52,6 +54,7 @@ import {
 import { ResendAdapter } from "@/lib/email/adapters/resend";
 import { ResultadoDaAutomacao } from "@/lib/email/templates/resultado-da-automacao";
 import { logError } from "@/lib/logger";
+import { getNowPartsInTimezone } from "@/lib/personal/personal-context";
 import { resolveEmailSender } from "@/lib/secrets";
 import { enviarParaCanalWhatsApp, type WhatsAppChannelPriority } from "@/lib/whatsapp/channels";
 import { enviarMensagemParaContatoWhatsApp, notificarDonoWhatsApp } from "@/lib/whatsapp/send";
@@ -146,6 +149,24 @@ export type PedidoDeArquivoSandbox = {
   content?: string;
 };
 
+export type PedidoDeConsultaAgendaDono = {
+  dataInicio?: string;
+  dataFim?: string;
+};
+
+export type PedidoDeGestaoCompromissoDono = {
+  acao: "criar" | "remarcar" | "cancelar" | "concluir";
+  titulo?: string;
+  protocolo?: string;
+  data?: string;
+  horario?: string;
+  novaData?: string;
+  novoHorario?: string;
+  duracaoMinutos?: number;
+  categoria?: string;
+  observacoes?: string;
+};
+
 export type Acoes = {
   email(p: PedidoDeEmail): Promise<ResultadoDeAcao>;
   http(p: PedidoDeHttp): Promise<ResultadoDeAcao>;
@@ -155,6 +176,8 @@ export type Acoes = {
   tarefaLocal?(p: PedidoDeTarefaLocal): Promise<ResultadoDeAcao>;
   comandoMac?(p: PedidoDeComandoMac): Promise<ResultadoDeAcao>;
   arquivoSandbox?(p: PedidoDeArquivoSandbox): Promise<ResultadoDeAcao>;
+  consultarAgendaDono?(p: PedidoDeConsultaAgendaDono): Promise<ResultadoDeAcao>;
+  gerenciarCompromissoDono?(p: PedidoDeGestaoCompromissoDono): Promise<ResultadoDeAcao>;
 };
 
 export type PassoDeAcao = {
@@ -166,7 +189,9 @@ export type PassoDeAcao = {
     | "canal_whatsapp"
     | "tarefa_local"
     | "comando_mac"
-    | "arquivo_sandbox";
+    | "arquivo_sandbox"
+    | "consultar_agenda_dono"
+    | "gerenciar_compromisso_dono";
   entrada: Record<string, unknown>;
   simulado: boolean;
   erro: string | null;
@@ -209,6 +234,20 @@ type Dependencias = {
     p: PedidoDeArquivoSandbox,
   ) => Promise<
     | { ok: true; simulated?: boolean; oQueEuFaria?: Record<string, unknown>; detalhe: string }
+    | { ok: false; error: string }
+  >;
+  consultarAgendaDono?: (
+    p: PedidoDeConsultaAgendaDono,
+  ) => Promise<
+    { ok: true; dados?: Record<string, unknown>; detalhe: string } | { ok: false; error: string }
+  >;
+  gerenciarCompromissoDono?: (p: PedidoDeGestaoCompromissoDono) => Promise<
+    | {
+        ok: true;
+        simulated?: boolean;
+        oQueEuFaria?: Record<string, unknown>;
+        detalhe: string;
+      }
     | { ok: false; error: string }
   >;
   /** Injetável pra teste. */
@@ -668,6 +707,71 @@ export function criarAcoes(dep: Dependencias): Acoes {
         return { ok: true, simulado: false, detalhe: r.detalhe };
       });
     },
+
+    async consultarAgendaDono(p) {
+      const entrada = {
+        dataInicio: p.dataInicio ?? null,
+        dataFim: p.dataFim ?? null,
+      };
+      return comRastro("consultar_agenda_dono", entrada, async () => {
+        if (!dep.consultarAgendaDono) {
+          return {
+            ok: false,
+            erro: "Consulta à agenda pessoal do dono não está conectada nesta execução.",
+          };
+        }
+        const r = await dep.consultarAgendaDono(p);
+        if (!r.ok) return { ok: false, erro: r.error };
+        return {
+          ok: true,
+          simulado: false,
+          detalhe: r.detalhe,
+        };
+      });
+    },
+
+    async gerenciarCompromissoDono(p) {
+      const entrada = {
+        acao: p.acao,
+        titulo: p.titulo ?? null,
+        protocolo: p.protocolo ?? null,
+        data: p.data ?? null,
+        horario: p.horario ?? null,
+        novaData: p.novaData ?? null,
+        novoHorario: p.novoHorario ?? null,
+      };
+      return comRastro("gerenciar_compromisso_dono", entrada, async () => {
+        if (ensaio) {
+          return {
+            ok: true,
+            simulado: true,
+            oQueEuFaria: { ...entrada, observacoes: p.observacoes ?? null },
+            detalhe: `eu teria executado "${p.acao}" na agenda do dono.`,
+          };
+        }
+        if (!dep.gerenciarCompromissoDono) {
+          return {
+            ok: false,
+            erro: "Gerenciamento da agenda pessoal do dono não está conectado nesta execução.",
+          };
+        }
+        const r = await dep.gerenciarCompromissoDono(p);
+        if (!r.ok) return { ok: false, erro: r.error };
+        if (r.simulated) {
+          return {
+            ok: true,
+            simulado: true,
+            oQueEuFaria: r.oQueEuFaria ?? entrada,
+            detalhe: r.detalhe,
+          };
+        }
+        return {
+          ok: true,
+          simulado: false,
+          detalhe: r.detalhe,
+        };
+      });
+    },
   };
 }
 
@@ -876,6 +980,245 @@ export function criarAcoesDoMotor(p: {
         ok: true,
         simulated: false,
         detalhe: r.output,
+      };
+    },
+    consultarAgendaDono: async (pedido) => {
+      if (p.allowLocalComputerTasks !== true) {
+        return {
+          ok: false,
+          error:
+            "Bloqueado por segurança: apenas o dono do workspace (conversa própria, grupo autorizado ou painel autenticado) pode consultar detalhes privados da agenda.",
+        };
+      }
+      const pool = systemPool();
+      const loaded = await loadUnifiedOwnerAgenda({
+        pool,
+        organizationId: p.organizationId,
+        startDateIso: pedido.dataInicio,
+        endDateIso: pedido.dataFim,
+      });
+      const summaryLines =
+        loaded.events.length === 0
+          ? [`Nenhum compromisso entre ${loaded.startDateIso} e ${loaded.endDateIso}.`]
+          : loaded.events.map(
+              (ev) =>
+                `${ev.dateIso} ${ev.allDay ? "Dia inteiro" : (ev.startTime ?? "--:--")} — ${ev.title} (${ev.source})${ev.protocol ? ` [${ev.protocol}]` : ""}${ev.clientName && ev.clientName !== ev.title ? ` • ${ev.clientName}` : ""}${ev.location ? ` • ${ev.location}` : ""}`,
+            );
+      return {
+        ok: true,
+        detalhe: summaryLines.join("\n"),
+        dados: {
+          periodo: { inicio: loaded.startDateIso, fim: loaded.endDateIso },
+          total: loaded.events.length,
+          fontes: loaded.sourcesStatus,
+          compromissos: loaded.events.map((ev) => ({
+            origem: ev.source,
+            data: ev.dateIso,
+            inicio: ev.allDay ? "dia_inteiro" : ev.startTime,
+            fim: ev.endTime,
+            titulo: ev.title,
+            cliente: ev.clientName ?? null,
+            local: ev.location ?? null,
+            protocolo: ev.protocol ?? null,
+            categoria: ev.category ?? null,
+          })),
+        },
+      };
+    },
+    gerenciarCompromissoDono: async (pedido) => {
+      if (p.allowLocalComputerTasks !== true) {
+        return {
+          ok: false,
+          error:
+            "Bloqueado por segurança: apenas o dono do workspace pode criar, remarcar ou cancelar compromissos da própria agenda.",
+        };
+      }
+      const pool = systemPool();
+
+      if (pedido.acao === "criar") {
+        const titulo = pedido.titulo?.trim();
+        if (!titulo || !pedido.data || !pedido.horario) {
+          return {
+            ok: false,
+            error: "Para criar compromisso informe título, data (AAAA-MM-DD) e horário (HH:MM).",
+          };
+        }
+        const protocol = `AG-${Date.now().toString(36).toUpperCase()}`;
+        const ownerRes = await pool.query<{ owner_display_name: string | null }>(
+          `SELECT owner_display_name FROM public.owner_personal_settings WHERE organization_id = $1 LIMIT 1`,
+          [p.organizationId],
+        );
+        const ownerName = ownerRes.rows[0]?.owner_display_name?.trim() || "Responsável";
+        const conflictRes = await pool.query<{
+          id: string;
+          service_name: string;
+          protocol: string;
+        }>(
+          `SELECT id, service_name, protocol
+           FROM public.appointments
+           WHERE organization_id = $1
+             AND scheduled_date = $2::date
+             AND status IN ('confirmed', 'pending')
+             AND left(scheduled_time::text, 5) = $3
+           LIMIT 1`,
+          [p.organizationId, pedido.data, pedido.horario],
+        );
+        if (conflictRes.rows[0]) {
+          return {
+            ok: false,
+            error: `Já existe um compromisso neste horário (${pedido.data} às ${pedido.horario}): ${conflictRes.rows[0].service_name} (${conflictRes.rows[0].protocol}).`,
+          };
+        }
+        await pool.query(
+          `INSERT INTO public.appointments (
+             organization_id, protocol, agent_id, category, client_name, client_phone,
+             service_name, scheduled_date, scheduled_time, duration_minutes, status, notes
+           ) VALUES ($1, $2, $3, $4, $5, 'agenda-dono', $6, $7::date, $8::time, $9, 'confirmed', $10)`,
+          [
+            p.organizationId,
+            protocol,
+            p.agentId ?? null,
+            pedido.categoria || "pessoal",
+            ownerName,
+            titulo,
+            pedido.data,
+            `${pedido.horario}:00`,
+            pedido.duracaoMinutos ?? 60,
+            pedido.observacoes?.trim() || null,
+          ],
+        );
+        return {
+          ok: true,
+          detalhe: `Compromisso "${titulo}" criado para ${pedido.data} às ${pedido.horario} (protocolo ${protocol}). Os lembretes automáticos serão enviados nos horários configurados.`,
+          dados: { protocol, titulo, data: pedido.data, horario: pedido.horario },
+        };
+      }
+
+      // Locate existing appointment for remarcar/cancelar/concluir
+      type TargetAppointmentRow = {
+        id: string;
+        protocol: string;
+        service_name: string;
+        scheduled_date: string;
+        scheduled_time: string;
+      };
+      const nowInfo = getNowPartsInTimezone(new Date(), "America/Sao_Paulo");
+      let targetRow: TargetAppointmentRow | null = null;
+
+      if (pedido.protocolo?.trim()) {
+        const byProto = await pool.query<TargetAppointmentRow>(
+          `SELECT id, protocol, service_name, scheduled_date::text AS scheduled_date, left(scheduled_time::text, 5) AS scheduled_time
+           FROM public.appointments
+           WHERE organization_id = $1 AND UPPER(protocol) = UPPER($2)
+           LIMIT 1`,
+          [p.organizationId, pedido.protocolo.trim()],
+        );
+        targetRow = byProto.rows[0] ?? null;
+      } else {
+        const listRes = await pool.query<TargetAppointmentRow>(
+          `SELECT id, protocol, service_name, scheduled_date::text AS scheduled_date, left(scheduled_time::text, 5) AS scheduled_time
+           FROM public.appointments
+           WHERE organization_id = $1
+             AND status IN ('confirmed', 'pending')
+             AND scheduled_date >= $2::date
+           ORDER BY scheduled_date ASC, scheduled_time ASC
+           LIMIT 40`,
+          [p.organizationId, pedido.data || nowInfo.dateIso],
+        );
+        const rows = listRes.rows;
+        const titleNorm = (pedido.titulo || "").toLowerCase().trim();
+        targetRow =
+          rows.find(
+            (r) =>
+              (!pedido.data || r.scheduled_date === pedido.data) &&
+              (!pedido.horario || r.scheduled_time === pedido.horario) &&
+              (!titleNorm || r.service_name.toLowerCase().includes(titleNorm)),
+          ) ?? null;
+      }
+
+      if (!targetRow) {
+        return {
+          ok: false,
+          error:
+            "Não encontrei esse compromisso na agenda interna. Informe o protocolo (AG-...) ou a data/horário/título exato.",
+        };
+      }
+
+      if (pedido.acao === "cancelar") {
+        await pool.query(
+          `UPDATE public.appointments SET status = 'cancelled', updated_at = now() WHERE id = $1 AND organization_id = $2`,
+          [targetRow.id, p.organizationId],
+        );
+        await pool.query(
+          `DELETE FROM public.owner_agenda_notifications WHERE organization_id = $1 AND event_key LIKE $2`,
+          [p.organizationId, `apt:${targetRow.id}:%`],
+        );
+        return {
+          ok: true,
+          detalhe: `Compromisso "${targetRow.service_name}" (${targetRow.protocol}) de ${targetRow.scheduled_date} às ${targetRow.scheduled_time} cancelado.`,
+        };
+      }
+
+      if (pedido.acao === "concluir") {
+        await pool.query(
+          `UPDATE public.appointments SET status = 'completed', updated_at = now() WHERE id = $1 AND organization_id = $2`,
+          [targetRow.id, p.organizationId],
+        );
+        return {
+          ok: true,
+          detalhe: `Compromisso "${targetRow.service_name}" (${targetRow.protocol}) marcado como concluído.`,
+        };
+      }
+
+      // remarcar
+      const nextDate = pedido.novaData || targetRow.scheduled_date;
+      const nextTime = pedido.novoHorario || targetRow.scheduled_time;
+      if (nextDate === targetRow.scheduled_date && nextTime === targetRow.scheduled_time) {
+        return {
+          ok: false,
+          error: "Informe `nova_data` e/ou `novo_horario` diferentes do agendamento atual.",
+        };
+      }
+
+      const conflictRes = await pool.query<{ id: string; service_name: string }>(
+        `SELECT id, service_name
+         FROM public.appointments
+         WHERE organization_id = $1
+           AND id <> $2
+           AND scheduled_date = $3::date
+           AND status IN ('confirmed', 'pending')
+           AND left(scheduled_time::text, 5) = $4
+         LIMIT 1`,
+        [p.organizationId, targetRow.id, nextDate, nextTime],
+      );
+      if (conflictRes.rows[0]) {
+        return {
+          ok: false,
+          error: `Já existe outro compromisso em ${nextDate} às ${nextTime} (${conflictRes.rows[0].service_name}).`,
+        };
+      }
+
+      await pool.query(
+        `UPDATE public.appointments
+         SET scheduled_date = $1::date,
+             scheduled_time = $2::time,
+             reminder_24h_sent_at = NULL,
+             reminder_2h_sent_at = NULL,
+             updated_at = now()
+         WHERE id = $3 AND organization_id = $4`,
+        [nextDate, `${nextTime}:00`, targetRow.id, p.organizationId],
+      );
+      await pool.query(
+        `DELETE FROM public.owner_agenda_notifications WHERE organization_id = $1 AND event_key LIKE $2`,
+        [p.organizationId, `apt:${targetRow.id}:%`],
+      );
+
+      // Keep unused import guard happy while ensuring valid date helper availability
+      void addDaysIso;
+      return {
+        ok: true,
+        detalhe: `Compromisso "${targetRow.service_name}" (${targetRow.protocol}) remarcado de ${targetRow.scheduled_date} ${targetRow.scheduled_time} para ${nextDate} às ${nextTime}. Lembretes rearmados.`,
+        dados: { protocol: targetRow.protocol, data: nextDate, horario: nextTime },
       };
     },
   });

@@ -1366,6 +1366,47 @@ export type Database = {
         };
         Relationships: [];
       };
+      owner_agenda_notifications: {
+        Row: {
+          event_date: string;
+          event_key: string;
+          event_time: string | null;
+          event_title: string;
+          id: string;
+          notify_kind: string;
+          organization_id: string;
+          sent_at: string;
+        };
+        Insert: {
+          event_date: string;
+          event_key: string;
+          event_time?: string | null;
+          event_title: string;
+          id?: string;
+          notify_kind: string;
+          organization_id: string;
+          sent_at?: string;
+        };
+        Update: {
+          event_date?: string;
+          event_key?: string;
+          event_time?: string | null;
+          event_title?: string;
+          id?: string;
+          notify_kind?: string;
+          organization_id?: string;
+          sent_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "owner_agenda_notifications_organization_id_fkey";
+            columns: ["organization_id"];
+            isOneToOne: false;
+            referencedRelation: "organizations";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       owner_personal_settings: {
         Row: {
           city_lat: number | null;
@@ -1375,12 +1416,17 @@ export type Database = {
           ics_calendar_url: string | null;
           organization_id: string;
           owner_display_name: string | null;
+          owner_morning_briefing_enabled: boolean;
+          owner_morning_briefing_time: string;
+          owner_reminder_minutes: number[];
+          owner_reminders_enabled: boolean;
           quick_status: string;
           quick_status_note: string | null;
           quick_status_until: string | null;
           remote_whatsapp_commands_enabled: boolean;
           timezone: string;
           updated_at: string;
+          use_macos_calendar: boolean;
         };
         Insert: {
           city_lat?: number | null;
@@ -1390,12 +1436,17 @@ export type Database = {
           ics_calendar_url?: string | null;
           organization_id: string;
           owner_display_name?: string | null;
+          owner_morning_briefing_enabled?: boolean;
+          owner_morning_briefing_time?: string;
+          owner_reminder_minutes?: number[];
+          owner_reminders_enabled?: boolean;
           quick_status?: string;
           quick_status_note?: string | null;
           quick_status_until?: string | null;
           remote_whatsapp_commands_enabled?: boolean;
           timezone?: string;
           updated_at?: string;
+          use_macos_calendar?: boolean;
         };
         Update: {
           city_lat?: number | null;
@@ -1405,12 +1456,17 @@ export type Database = {
           ics_calendar_url?: string | null;
           organization_id?: string;
           owner_display_name?: string | null;
+          owner_morning_briefing_enabled?: boolean;
+          owner_morning_briefing_time?: string;
+          owner_reminder_minutes?: number[];
+          owner_reminders_enabled?: boolean;
           quick_status?: string;
           quick_status_note?: string | null;
           quick_status_until?: string | null;
           remote_whatsapp_commands_enabled?: boolean;
           timezone?: string;
           updated_at?: string;
+          use_macos_calendar?: boolean;
         };
         Relationships: [
           {

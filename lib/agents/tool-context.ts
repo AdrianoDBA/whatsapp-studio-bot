@@ -299,6 +299,24 @@ function criarAcessos(supabase: SupabaseClient<Database>, organizationId: string
         supabase.from("org_ai_spend").update(patch).eq("organization_id", organizationId),
       delete: () => supabase.from("org_ai_spend").delete().eq("organization_id", organizationId),
     },
+    owner_agenda_notifications: {
+      select: () =>
+        supabase
+          .from("owner_agenda_notifications")
+          .select("*")
+          .eq("organization_id", organizationId),
+      insert: (values: Omit<TablesInsert<"owner_agenda_notifications">, "organization_id">) =>
+        supabase
+          .from("owner_agenda_notifications")
+          .insert({ ...values, organization_id: organizationId }),
+      update: (patch: Omit<TablesUpdate<"owner_agenda_notifications">, "organization_id">) =>
+        supabase
+          .from("owner_agenda_notifications")
+          .update(patch)
+          .eq("organization_id", organizationId),
+      delete: () =>
+        supabase.from("owner_agenda_notifications").delete().eq("organization_id", organizationId),
+    },
     owner_personal_settings: {
       select: () =>
         supabase.from("owner_personal_settings").select("*").eq("organization_id", organizationId),

@@ -65,6 +65,7 @@ describe("as listas fechadas", () => {
       "memberships",
       "org_ai_limits",
       "org_ai_spend",
+      "owner_agenda_notifications",
       "owner_personal_settings",
       "schedules",
       "service_items",

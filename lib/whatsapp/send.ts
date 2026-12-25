@@ -180,7 +180,7 @@ export async function enviarMensagemWhatsApp(params: {
 export async function notificarDonoWhatsApp(params: {
   organizationId: string;
   text: string;
-  kind: "handoff" | "daily_summary";
+  kind: "handoff" | "daily_summary" | "agenda_reminder";
 }): Promise<{ ok: true; skipped?: string } | { ok: false; error: string }> {
   const pool = systemPool();
   const res = await pool.query(

@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  BellIcon,
   BotIcon,
   CalendarIcon,
   CalendarOffIcon,
@@ -43,6 +44,7 @@ import {
   type RecordType,
 } from "@/lib/agenda/schema";
 import type { Tables } from "@/types/supabase";
+import { type OwnerRemindersInitialSettings, OwnerRemindersTab } from "./owner-reminders-tab";
 
 type Appointment = Tables<"appointments">;
 type AgentRecordItem = Tables<"agent_records">;
@@ -157,6 +159,8 @@ type Props = {
   initialRules: Rule[];
   initialBlockedDates: BlockedDate[];
   podeEditarHorarios: boolean;
+  initialOwnerSettings: OwnerRemindersInitialSettings;
+  hasOwnerNotifyPhone: boolean;
 };
 
 export function AgendaClient({
@@ -167,6 +171,8 @@ export function AgendaClient({
   initialRules,
   initialBlockedDates,
   podeEditarHorarios,
+  initialOwnerSettings,
+  hasOwnerNotifyPhone,
 }: Props) {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
@@ -226,7 +232,8 @@ export function AgendaClient({
       if (agentFilterAp !== "all" && ap.agent_id !== agentFilterAp) return false;
       if (categoryFilterAp !== "all" && ap.category !== categoryFilterAp) return false;
       if (q) {
-        const hay = `${ap.protocol} ${ap.client_name} ${ap.client_phone} ${ap.service_name} ${ap.notes ?? ""} ${JSON.stringify(ap.metadata ?? {})}`.toLowerCase();
+        const hay =
+          `${ap.protocol} ${ap.client_name} ${ap.client_phone} ${ap.service_name} ${ap.notes ?? ""} ${JSON.stringify(ap.metadata ?? {})}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -240,7 +247,8 @@ export function AgendaClient({
       if (recTypeFilter !== "all" && rec.record_type !== recTypeFilter) return false;
       if (recStatusFilter !== "all" && rec.status !== recStatusFilter) return false;
       if (q) {
-        const hay = `${rec.title} ${rec.contact_name ?? ""} ${rec.contact_phone ?? ""} ${rec.summary ?? ""} ${JSON.stringify(rec.data ?? {})}`.toLowerCase();
+        const hay =
+          `${rec.title} ${rec.contact_name ?? ""} ${rec.contact_phone ?? ""} ${rec.summary ?? ""} ${JSON.stringify(rec.data ?? {})}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -337,9 +345,7 @@ export function AgendaClient({
         toast.error(res.error || "Erro ao atualizar compromisso.");
         return;
       }
-      setAppointments((prev) =>
-        prev.map((a) => (a.id === appointmentId ? { ...a, status } : a)),
-      );
+      setAppointments((prev) => prev.map((a) => (a.id === appointmentId ? { ...a, status } : a)));
       toast.success("Status atualizado.");
       router.refresh();
     });
@@ -403,10 +409,23 @@ export function AgendaClient({
   }
 
   function handleExportAppointmentsCsv() {
-    const header = ["Protocolo", "Categoria", "Agente", "Cliente", "WhatsApp", "Serviço/Assunto", "Data", "Hora", "Status", "Extras"];
+    const header = [
+      "Protocolo",
+      "Categoria",
+      "Agente",
+      "Cliente",
+      "WhatsApp",
+      "Serviço/Assunto",
+      "Data",
+      "Hora",
+      "Status",
+      "Extras",
+    ];
     const rows = filteredAppointments.map((ap) => [
       escapeCsvCell(ap.protocol),
-      escapeCsvCell(CATEGORY_LABELS[(ap.category as AppointmentCategory) || "atendimento"] ?? ap.category),
+      escapeCsvCell(
+        CATEGORY_LABELS[(ap.category as AppointmentCategory) || "atendimento"] ?? ap.category,
+      ),
       escapeCsvCell(ap.agent_id ? (agentMap.get(ap.agent_id) ?? "Agente") : "Manual"),
       escapeCsvCell(ap.client_name),
       escapeCsvCell(`+${ap.client_phone}`),
@@ -427,9 +446,21 @@ export function AgendaClient({
   }
 
   function handleExportRecordsCsv() {
-    const header = ["Tipo", "Título", "Agente", "Contato", "Telefone", "Situação", "Prazo", "Resumo", "Dados Estruturados"];
+    const header = [
+      "Tipo",
+      "Título",
+      "Agente",
+      "Contato",
+      "Telefone",
+      "Situação",
+      "Prazo",
+      "Resumo",
+      "Dados Estruturados",
+    ];
     const rows = filteredRecords.map((r) => [
-      escapeCsvCell(RECORD_TYPE_LABELS[(r.record_type as RecordType) || "anotacao"] ?? r.record_type),
+      escapeCsvCell(
+        RECORD_TYPE_LABELS[(r.record_type as RecordType) || "anotacao"] ?? r.record_type,
+      ),
       escapeCsvCell(r.title),
       escapeCsvCell(r.agent_id ? (agentMap.get(r.agent_id) ?? "Agente") : "Manual"),
       escapeCsvCell(r.contact_name),
@@ -454,7 +485,8 @@ export function AgendaClient({
       <div className="space-y-1">
         <h1 className="font-semibold text-2xl tracking-tight">Agenda &amp; Registros</h1>
         <p className="text-muted-foreground text-sm">
-          Central universal para compromissos com data/hora e qualquer ficha, orçamento, ticket ou informação armazenada pelos seus agentes.
+          Central universal para compromissos com data/hora e qualquer ficha, orçamento, ticket ou
+          informação armazenada pelos seus agentes.
         </p>
       </div>
 
@@ -475,6 +507,10 @@ export function AgendaClient({
           <TabsTrigger value="bloqueios" className="gap-1.5 text-xs">
             <CalendarOffIcon className="h-3.5 w-3.5" />
             Bloqueios ({blockedDates.length})
+          </TabsTrigger>
+          <TabsTrigger value="avisos" className="gap-1.5 text-xs">
+            <BellIcon className="h-3.5 w-3.5" />
+            Meus Avisos &amp; Calendários
           </TabsTrigger>
         </TabsList>
 
@@ -556,7 +592,10 @@ export function AgendaClient({
                 <CardTitle className="text-sm">Agendar Compromisso</CardTitle>
               </CardHeader>
               <CardContent>
-                <form onSubmit={handleCreateManual} className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+                <form
+                  onSubmit={handleCreateManual}
+                  className="grid grid-cols-1 gap-3 sm:grid-cols-4"
+                >
                   <div className="space-y-1">
                     <Label className="text-xs">Cliente / Contato</Label>
                     <Input
@@ -640,7 +679,12 @@ export function AgendaClient({
                     />
                   </div>
                   <div className="sm:col-span-4 flex justify-end gap-2">
-                    <Button type="button" variant="ghost" size="sm" onClick={() => setShowNewAppointment(false)}>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setShowNewAppointment(false)}
+                    >
                       Cancelar
                     </Button>
                     <Button type="submit" size="sm" disabled={isPending}>
@@ -664,7 +708,10 @@ export function AgendaClient({
                     const cat = (ap.category as AppointmentCategory) || "atendimento";
                     const agentName = ap.agent_id ? agentMap.get(ap.agent_id) : null;
                     return (
-                      <div key={ap.id} className="flex flex-wrap items-start justify-between gap-4 p-4">
+                      <div
+                        key={ap.id}
+                        className="flex flex-wrap items-start justify-between gap-4 p-4"
+                      >
                         <div className="space-y-1 min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="font-mono text-xs text-primary font-semibold">
@@ -825,11 +872,15 @@ export function AgendaClient({
               <CardHeader className="py-3">
                 <CardTitle className="text-sm">Armazenar Informação / Ficha Manual</CardTitle>
                 <CardDescription className="text-xs">
-                  Guarde leads, orçamentos, tickets, pedidos, cobranças ou qualquer campo personalizado.
+                  Guarde leads, orçamentos, tickets, pedidos, cobranças ou qualquer campo
+                  personalizado.
                 </CardDescription>
               </CardHeader>
               <CardContent>
-                <form onSubmit={handleCreateRecord} className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <form
+                  onSubmit={handleCreateRecord}
+                  className="grid grid-cols-1 gap-3 sm:grid-cols-3"
+                >
                   <div className="space-y-1">
                     <Label className="text-xs">Tipo</Label>
                     <select
@@ -913,7 +964,12 @@ export function AgendaClient({
                     />
                   </div>
                   <div className="sm:col-span-3 flex justify-end gap-2">
-                    <Button type="button" variant="ghost" size="sm" onClick={() => setShowNewRecord(false)}>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setShowNewRecord(false)}
+                    >
                       Cancelar
                     </Button>
                     <Button type="submit" size="sm" disabled={isPending}>
@@ -932,7 +988,9 @@ export function AgendaClient({
                   <ClipboardListIcon className="h-8 w-8 text-muted-foreground/40 mx-auto" />
                   <p className="text-sm font-medium">Nenhum registro salvo ainda</p>
                   <p className="text-xs text-muted-foreground max-w-md mx-auto">
-                    Quando qualquer agente usar <code className="text-foreground">salvar-registro</code> para guardar fichas, pedidos, chamados ou orçamentos, tudo aparecerá organizado aqui.
+                    Quando qualquer agente usar{" "}
+                    <code className="text-foreground">salvar-registro</code> para guardar fichas,
+                    pedidos, chamados ou orçamentos, tudo aparecerá organizado aqui.
                   </p>
                 </div>
               ) : (
@@ -942,7 +1000,10 @@ export function AgendaClient({
                     const rStatus = (rec.status as RecordStatus) || "aberto";
                     const agentName = rec.agent_id ? agentMap.get(rec.agent_id) : null;
                     return (
-                      <div key={rec.id} className="flex flex-wrap items-start justify-between gap-4 p-4">
+                      <div
+                        key={rec.id}
+                        className="flex flex-wrap items-start justify-between gap-4 p-4"
+                      >
                         <div className="space-y-1 min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-2">
                             <Badge variant="secondary" className="text-[10px]">
@@ -1029,7 +1090,12 @@ export function AgendaClient({
                   </CardDescription>
                 </div>
                 {podeEditarHorarios && (
-                  <Button size="sm" onClick={handleSaveRules} disabled={isPending} className="gap-1.5">
+                  <Button
+                    size="sm"
+                    onClick={handleSaveRules}
+                    disabled={isPending}
+                    className="gap-1.5"
+                  >
                     <SaveIcon className="h-4 w-4" />
                     {isPending ? "Salvando..." : "Salvar Grade"}
                   </Button>
@@ -1058,7 +1124,9 @@ export function AgendaClient({
                       }
                       className="h-4 w-4 accent-primary"
                     />
-                    <span className={`text-sm font-medium ${!rule.isActive ? "text-muted-foreground line-through" : ""}`}>
+                    <span
+                      className={`text-sm font-medium ${!rule.isActive ? "text-muted-foreground line-through" : ""}`}
+                    >
                       {DAY_NAMES[rule.dayOfWeek]}
                     </span>
                   </div>
@@ -1072,7 +1140,9 @@ export function AgendaClient({
                       onChange={(e) =>
                         setRules((prev) =>
                           prev.map((r) =>
-                            r.dayOfWeek === rule.dayOfWeek ? { ...r, startTime: e.target.value } : r,
+                            r.dayOfWeek === rule.dayOfWeek
+                              ? { ...r, startTime: e.target.value }
+                              : r,
                           ),
                         )
                       }
@@ -1098,7 +1168,9 @@ export function AgendaClient({
                   </div>
 
                   <div className="sm:col-span-3 flex items-center gap-2">
-                    <Label className="text-xs text-muted-foreground whitespace-nowrap">Vaga (min)</Label>
+                    <Label className="text-xs text-muted-foreground whitespace-nowrap">
+                      Vaga (min)
+                    </Label>
                     <Input
                       type="number"
                       min={15}
@@ -1135,9 +1207,14 @@ export function AgendaClient({
                 </CardTitle>
               </CardHeader>
               <CardContent>
-                <form onSubmit={handleCreateBlock} className="grid grid-cols-1 gap-3 sm:grid-cols-6">
+                <form
+                  onSubmit={handleCreateBlock}
+                  className="grid grid-cols-1 gap-3 sm:grid-cols-6"
+                >
                   <div className="space-y-1 sm:col-span-2">
-                    <Label htmlFor="blkDate" className="text-xs">Data</Label>
+                    <Label htmlFor="blkDate" className="text-xs">
+                      Data
+                    </Label>
                     <Input
                       id="blkDate"
                       type="date"
@@ -1147,7 +1224,9 @@ export function AgendaClient({
                     />
                   </div>
                   <div className="space-y-1 sm:col-span-3">
-                    <Label htmlFor="blkReason" className="text-xs">Motivo (opcional)</Label>
+                    <Label htmlFor="blkReason" className="text-xs">
+                      Motivo (opcional)
+                    </Label>
                     <Input
                       id="blkReason"
                       value={blockReason}
@@ -1199,6 +1278,16 @@ export function AgendaClient({
               )}
             </CardContent>
           </Card>
+        </TabsContent>
+
+        {/* ABA 5: MEUS AVISOS & CALENDÁRIOS */}
+        <TabsContent value="avisos" className="space-y-4">
+          <OwnerRemindersTab
+            orgSlug={orgSlug}
+            initialSettings={initialOwnerSettings}
+            hasOwnerNotifyPhone={hasOwnerNotifyPhone}
+            podeEditar={podeEditarHorarios}
+          />
         </TabsContent>
       </Tabs>
     </div>

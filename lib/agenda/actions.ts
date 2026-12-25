@@ -3,9 +3,20 @@
 import { revalidatePath } from "next/cache";
 import type { z } from "zod";
 import type { ActionResult } from "@/lib/action-result";
+import {
+  addDaysIso,
+  loadUnifiedOwnerAgenda,
+  normalizeReminderMinutesList,
+  type UnifiedCalendarEvent,
+} from "@/lib/agenda/unified-calendar";
 import { requireOrgMember, requireOrgRole } from "@/lib/auth/guards";
+import { formatOwnerMorningBriefing } from "@/lib/automation/owner-agenda-reminders";
+import { systemPool } from "@/lib/automation/pg";
 import { logError } from "@/lib/logger";
+import { validateIcsCalendarUrl } from "@/lib/personal/ics-parser";
+import { getNowPartsInTimezone } from "@/lib/personal/personal-context";
 import { createClient } from "@/lib/supabase/server";
+import { notificarDonoWhatsApp } from "@/lib/whatsapp/send";
 import {
   atualizarStatusRegistroSchema,
   atualizarStatusReservaSchema,
@@ -13,6 +24,7 @@ import {
   criarRegistroAgenteSchema,
   criarReservaManualSchema,
   excluirRegistroAgenteSchema,
+  ownerAgendaSettingsSchema,
   removerBloqueioDataSchema,
   salvarHorariosSchema,
 } from "./schema";
@@ -234,7 +246,10 @@ export async function criarRegistroAgenteAction(
   try {
     const parsed = criarRegistroAgenteSchema.safeParse(input);
     if (!parsed.success) {
-      return { ok: false, error: parsed.error.issues[0]?.message ?? "Dados do registro inválidos." };
+      return {
+        ok: false,
+        error: parsed.error.issues[0]?.message ?? "Dados do registro inválidos.",
+      };
     }
 
     const { org } = await requireOrgMember({ orgSlug: parsed.data.orgSlug });
@@ -338,5 +353,143 @@ export async function excluirRegistroAgenteAction(
   } catch (err) {
     logError("agenda.excluirRegistroAgenteAction", err);
     return { ok: false, error: "Erro ao excluir registro." };
+  }
+}
+
+export type AgendaPreviewResult = {
+  startDateIso: string;
+  endDateIso: string;
+  events: UnifiedCalendarEvent[];
+  sourcesStatus: {
+    atendeaiCount: number;
+    icsCount: number;
+    macosCount: number;
+    macosWarning: string | null;
+  };
+};
+
+export async function salvarConfiguracaoAvisosAgendaAction(
+  input: z.infer<typeof ownerAgendaSettingsSchema>,
+): Promise<ActionResult> {
+  try {
+    const parsed = ownerAgendaSettingsSchema.safeParse(input);
+    if (!parsed.success) {
+      return {
+        ok: false,
+        error: parsed.error.issues[0]?.message ?? "Configurações de avisos inválidas.",
+      };
+    }
+
+    const icsRaw = parsed.data.icsCalendarUrl.trim();
+    if (icsRaw) {
+      const check = validateIcsCalendarUrl(icsRaw);
+      if (!check.ok) {
+        return { ok: false, error: check.error };
+      }
+    }
+
+    const { org } = await requireOrgRole({
+      orgSlug: parsed.data.orgSlug,
+      roles: ["owner", "admin"],
+    });
+    const supabase = await createClient();
+
+    const minutes = normalizeReminderMinutesList(parsed.data.ownerReminderMinutes);
+    const { error } = await supabase.from("owner_personal_settings").upsert(
+      {
+        organization_id: org.id,
+        owner_reminders_enabled: parsed.data.ownerRemindersEnabled,
+        owner_reminder_minutes: minutes,
+        owner_morning_briefing_enabled: parsed.data.ownerMorningBriefingEnabled,
+        owner_morning_briefing_time: parsed.data.ownerMorningBriefingTime,
+        ics_calendar_url: icsRaw || null,
+        use_macos_calendar: parsed.data.useMacosCalendar,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "organization_id" },
+    );
+
+    if (error) {
+      logError("agenda.salvarConfiguracaoAvisos", error);
+      return { ok: false, error: "Não foi possível salvar suas configurações de avisos." };
+    }
+
+    revalidatePath(`/app/${parsed.data.orgSlug}/agenda`);
+    revalidatePath(`/app/${parsed.data.orgSlug}/contatos`);
+    return { ok: true };
+  } catch (err) {
+    logError("agenda.salvarConfiguracaoAvisosAgendaAction", err);
+    return { ok: false, error: "Erro inesperado ao salvar configurações de avisos." };
+  }
+}
+
+export async function testarLeituraAgendaUnificadaAction(input: {
+  orgSlug: string;
+}): Promise<ActionResult<AgendaPreviewResult>> {
+  try {
+    const { org } = await requireOrgRole({
+      orgSlug: input.orgSlug,
+      roles: ["owner", "admin"],
+    });
+    const pool = systemPool();
+    const nowInfo = getNowPartsInTimezone(new Date(), "America/Sao_Paulo");
+    const loaded = await loadUnifiedOwnerAgenda({
+      pool,
+      organizationId: org.id,
+      startDateIso: nowInfo.dateIso,
+      endDateIso: addDaysIso(nowInfo.dateIso, 7),
+      bypassCache: true,
+    });
+    return {
+      ok: true,
+      data: {
+        startDateIso: loaded.startDateIso,
+        endDateIso: loaded.endDateIso,
+        events: loaded.events,
+        sourcesStatus: loaded.sourcesStatus,
+      },
+    };
+  } catch (err) {
+    logError("agenda.testarLeituraAgendaUnificadaAction", err);
+    return { ok: false, error: "Não foi possível ler sua agenda unificada agora." };
+  }
+}
+
+export async function enviarTesteAvisoAgendaAction(input: {
+  orgSlug: string;
+}): Promise<ActionResult<{ sentEvents: number }>> {
+  try {
+    const { org } = await requireOrgRole({
+      orgSlug: input.orgSlug,
+      roles: ["owner", "admin"],
+    });
+    const pool = systemPool();
+    const loaded = await loadUnifiedOwnerAgenda({
+      pool,
+      organizationId: org.id,
+      bypassCache: true,
+    });
+    const nowInfo = getNowPartsInTimezone(new Date(), loaded.settings.timezone);
+    const todayEvents = loaded.events.filter((ev) => ev.dateIso === nowInfo.dateIso);
+    const ownerName = loaded.settings.owner_display_name?.trim() || "chefe";
+    const text = `${formatOwnerMorningBriefing({
+      ownerName,
+      dateIso: nowInfo.dateIso,
+      weekdayPt: nowInfo.weekdayPt,
+      events: todayEvents,
+    })}\n\n_Mensagem de teste enviada pela tela de Agenda do AtendeAI._`;
+
+    const sent = await notificarDonoWhatsApp({
+      organizationId: org.id,
+      kind: "agenda_reminder",
+      text,
+    });
+    if (!sent.ok) {
+      return { ok: false, error: sent.error };
+    }
+    return { ok: true, data: { sentEvents: todayEvents.length } };
+  } catch (err) {
+    logError("agenda.enviarTesteAvisoAgendaAction", err);
+    return { ok: false, error: "Erro ao enviar aviso de teste no WhatsApp." };
   }
 }

@@ -24,12 +24,7 @@ export const RECORD_TYPES = [
   "outro",
 ] as const;
 
-export const RECORD_STATUSES = [
-  "aberto",
-  "em_andamento",
-  "concluido",
-  "arquivado",
-] as const;
+export const RECORD_STATUSES = ["aberto", "em_andamento", "concluido", "arquivado"] as const;
 
 export type AppointmentCategory = (typeof APPOINTMENT_CATEGORIES)[number];
 export type RecordType = (typeof RECORD_TYPES)[number];
@@ -88,8 +83,16 @@ export const criarRegistroAgenteSchema = z.object({
   summary: z.string().trim().max(1000).optional(),
   data: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
   status: z.enum(RECORD_STATUSES).optional().default("aberto"),
-  dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().or(z.literal("")),
-  dueTime: z.string().regex(/^\d{2}:\d{2}$/).optional().or(z.literal("")),
+  dueDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .optional()
+    .or(z.literal("")),
+  dueTime: z
+    .string()
+    .regex(/^\d{2}:\d{2}$/)
+    .optional()
+    .or(z.literal("")),
 });
 
 export const atualizarStatusRegistroSchema = z.object({
@@ -101,4 +104,19 @@ export const atualizarStatusRegistroSchema = z.object({
 export const excluirRegistroAgenteSchema = z.object({
   orgSlug: z.string().min(1),
   recordId: z.string().uuid(),
+});
+
+export const ownerAgendaSettingsSchema = z.object({
+  orgSlug: z.string().min(1),
+  ownerRemindersEnabled: z.boolean(),
+  ownerReminderMinutes: z
+    .array(z.number().int().min(1).max(10_080))
+    .min(1, "Escolha pelo menos uma antecedência para os avisos")
+    .max(6),
+  ownerMorningBriefingEnabled: z.boolean(),
+  ownerMorningBriefingTime: z
+    .string()
+    .regex(/^\d{2}:\d{2}$/, "Use o formato HH:MM para o resumo matinal"),
+  icsCalendarUrl: z.string().max(1200).optional().default(""),
+  useMacosCalendar: z.boolean(),
 });
