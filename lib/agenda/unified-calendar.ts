@@ -5,6 +5,7 @@ import {
   type MacOsCalendarAuthStatus,
 } from "@/lib/personal/macos-calendar";
 import { getNowPartsInTimezone } from "@/lib/personal/personal-context";
+import { decryptFieldValue } from "@/lib/security/field-crypto";
 
 export type CalendarEventSource = "atendeai" | "ics" | "macos";
 
@@ -161,7 +162,10 @@ export async function loadOwnerAgendaSettings(
   return {
     owner_display_name: row?.owner_display_name ? String(row.owner_display_name) : null,
     timezone: row?.timezone ? String(row.timezone) : "America/Sao_Paulo",
-    ics_calendar_url: row?.ics_calendar_url ? String(row.ics_calendar_url) : null,
+    ics_calendar_url: decryptFieldValue(
+      row?.ics_calendar_url ? String(row.ics_calendar_url) : null,
+      { organizationId, field: "ics_calendar_url" },
+    ),
     owner_reminders_enabled:
       typeof row?.owner_reminders_enabled === "boolean" ? row.owner_reminders_enabled : true,
     owner_reminder_minutes: normalizeReminderMinutesList(row?.owner_reminder_minutes),

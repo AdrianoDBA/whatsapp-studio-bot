@@ -21,6 +21,7 @@ import {
   requestMacOsCalendarAccess,
 } from "@/lib/personal/macos-calendar";
 import { getNowPartsInTimezone } from "@/lib/personal/personal-context";
+import { encryptFieldValue } from "@/lib/security/field-crypto";
 import { createClient } from "@/lib/supabase/server";
 import { notificarDonoWhatsApp } from "@/lib/whatsapp/send";
 import {
@@ -418,6 +419,9 @@ export async function salvarConfiguracaoAvisosAgendaAction(
     const supabase = await createClient();
 
     const minutes = normalizeReminderMinutesList(parsed.data.ownerReminderMinutes);
+    const storedIcsUrl = normalizedIcsUrl
+      ? encryptFieldValue(normalizedIcsUrl, { organizationId: org.id, field: "ics_calendar_url" })
+      : null;
     const { error } = await supabase.from("owner_personal_settings").upsert(
       {
         organization_id: org.id,
@@ -425,7 +429,7 @@ export async function salvarConfiguracaoAvisosAgendaAction(
         owner_reminder_minutes: minutes,
         owner_morning_briefing_enabled: parsed.data.ownerMorningBriefingEnabled,
         owner_morning_briefing_time: parsed.data.ownerMorningBriefingTime,
-        ics_calendar_url: normalizedIcsUrl,
+        ics_calendar_url: storedIcsUrl,
         use_macos_calendar: parsed.data.useMacosCalendar,
         updated_at: new Date().toISOString(),
       },

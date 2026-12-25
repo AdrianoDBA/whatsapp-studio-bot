@@ -2,12 +2,16 @@ import { NextResponse } from "next/server";
 import { systemPool } from "@/lib/automation/pg";
 import { logError } from "@/lib/logger";
 import { verifyHmacSignature } from "@/lib/whatsapp/hmac";
+import { MAX_WEBHOOK_BYTES } from "@/lib/whatsapp/webhook/types";
 
 export const runtime = "nodejs";
 
 export async function POST(req: Request) {
   try {
     const rawBody = await req.text();
+    if (Buffer.byteLength(rawBody, "utf8") > MAX_WEBHOOK_BYTES) {
+      return NextResponse.json({ ok: false, error: "Payload muito grande" }, { status: 413 });
+    }
     const signature = req.headers.get("x-hub-signature-256");
 
     if (!verifyHmacSignature(rawBody, signature)) {
@@ -58,9 +62,6 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: true });
   } catch (err) {
     logError("whatsapp.statusWebhook", err);
-    return NextResponse.json(
-      { ok: false, error: err instanceof Error ? err.message : "Erro interno" },
-      { status: 500 },
-    );
+    return NextResponse.json({ ok: false, error: "Erro interno" }, { status: 500 });
   }
 }

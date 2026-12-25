@@ -1,6 +1,7 @@
 import { executarLembretesAgendaDono } from "@/lib/automation/owner-agenda-reminders";
 import { systemPool } from "@/lib/automation/pg";
 import { logError } from "@/lib/logger";
+import { runLgpdRetentionPurge } from "@/lib/security/lgpd";
 import { enviarMensagemWhatsApp } from "@/lib/whatsapp/send";
 
 /**
@@ -248,6 +249,11 @@ export async function executarRotinasWhatsApp(): Promise<{
     const ownerStats = await executarLembretesAgendaDono(pool);
     stats.ownerMorningBriefings = ownerStats.morningBriefings;
     stats.ownerAdvanceReminders = ownerStats.advanceReminders;
+
+    // 4. Expurgo automático diário de retenção LGPD (Art. 15–16)
+    await runLgpdRetentionPurge(pool).catch((lgpdErr) => {
+      logError("whatsapp.routines.lgpdPurge", lgpdErr);
+    });
   } catch (err) {
     logError("whatsapp.routines", err);
   }

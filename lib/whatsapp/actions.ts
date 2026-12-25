@@ -10,6 +10,7 @@ import {
 } from "@/lib/automation/daily-summary";
 import { systemPool } from "@/lib/automation/pg";
 import { logError } from "@/lib/logger";
+import { encryptFieldValue } from "@/lib/security/field-crypto";
 import { createClient } from "@/lib/supabase/server";
 import { gatewayAuthHeaders, getGatewayUrl } from "./gateway-client";
 import { notificarDonoWhatsApp } from "./send";
@@ -495,7 +496,10 @@ export async function salvarCloudApiAction({
         status: "connected",
         cloud_phone_number_id: parsed.data.phoneNumberId,
         cloud_waba_id: parsed.data.wabaId,
-        cloud_access_token: parsed.data.accessToken,
+        cloud_access_token: encryptFieldValue(parsed.data.accessToken, {
+          organizationId: org.id,
+          field: "cloud_access_token",
+        }),
         phone_number: parsed.data.phoneNumber || null,
         connected_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),

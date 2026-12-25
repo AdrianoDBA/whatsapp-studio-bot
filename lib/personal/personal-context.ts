@@ -12,6 +12,7 @@ import {
 
 export { inferCategoryFromRelationshipLabel };
 
+import { decryptFieldValue } from "@/lib/security/field-crypto";
 import { fetchTodayIcsEvents, type IcsDayEvent } from "./ics-parser";
 import { fetchMacOsCalendarEvents } from "./macos-calendar";
 import { getCurrentWeatherSummary, type WeatherSummary } from "./weather";
@@ -588,7 +589,10 @@ export async function loadPersonalReplyContext(params: {
       [params.organizationId, nowInfo.dateIso],
     ),
     fetchTodayIcsEvents({
-      url: settings?.ics_calendar_url,
+      url: decryptFieldValue(settings?.ics_calendar_url, {
+        organizationId: params.organizationId,
+        field: "ics_calendar_url",
+      }),
       targetDateIso: nowInfo.dateIso,
       timezone,
     }),

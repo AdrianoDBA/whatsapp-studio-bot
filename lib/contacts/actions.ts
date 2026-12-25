@@ -7,6 +7,7 @@ import { requireOrgMember, requireOrgRole } from "@/lib/auth/guards";
 import { logError } from "@/lib/logger";
 import { validateIcsCalendarUrl } from "@/lib/personal/ics-parser";
 import { geocodeCity, getCurrentWeatherSummary, type WeatherSummary } from "@/lib/personal/weather";
+import { encryptFieldValue } from "@/lib/security/field-crypto";
 import { createClient } from "@/lib/supabase/server";
 import { gatewayAuthHeaders, getGatewayUrl } from "@/lib/whatsapp/gateway-client";
 import {
@@ -531,7 +532,12 @@ export async function salvarConfiguracaoPessoalAction(
         city_lat: lat,
         city_lon: lon,
         timezone,
-        ics_calendar_url: normalizedIcsUrl,
+        ics_calendar_url: normalizedIcsUrl
+          ? encryptFieldValue(normalizedIcsUrl, {
+              organizationId: org.id,
+              field: "ics_calendar_url",
+            })
+          : null,
         quick_status: parsed.data.quickStatus,
         quick_status_note: parsed.data.quickStatusNote?.trim() || null,
         quick_status_until: quickUntil,

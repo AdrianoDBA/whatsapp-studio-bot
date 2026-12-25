@@ -4,7 +4,10 @@ import { DEFAULT_MODEL_ID } from "@/lib/ai/catalog";
 import { withGeminiFreeFallback } from "@/lib/ai/rate-limit-guard";
 import { resolveModel } from "@/lib/ai/resolve";
 import { logError } from "@/lib/logger";
+import { assertSafePublicHttpsUrl } from "@/lib/security/ssrf-guard";
 import type { Database } from "@/types/supabase";
+
+const META_MEDIA_HOST_SUFFIXES = [".fbsbx.com", ".fbcdn.net", ".facebook.com", ".whatsapp.net"];
 
 export type WhatsAppIncomingMedia = {
   kind: "audio" | "image";
@@ -39,8 +42,28 @@ export async function baixarMidiaMetaCloud(params: {
     };
     if (!metaJson.url) return null;
 
-    const binRes = await fetch(metaJson.url, {
+    const urlCheck = await assertSafePublicHttpsUrl(metaJson.url, {
+      allowedHostSuffixes: META_MEDIA_HOST_SUFFIXES,
+    });
+    if (!urlCheck.ok) {
+      logError("whatsapp.media.ssrfBlocked", new Error(urlCheck.error));
+      return null;
+    }
+
+    const mime = (metaJson.mime_type || "").toLowerCase();
+    const mimeAllowed =
+      params.kind === "audio"
+        ? !mime || mime.startsWith("audio/")
+        : !mime ||
+          mime === "image/jpeg" ||
+          mime === "image/png" ||
+          mime === "image/webp" ||
+          mime === "image/gif";
+    if (!mimeAllowed) return null;
+
+    const binRes = await fetch(urlCheck.url.toString(), {
       headers: { Authorization: `Bearer ${params.accessToken}` },
+      redirect: "error",
       signal: AbortSignal.timeout(15_000),
     });
     if (!binRes.ok) return null;
@@ -50,8 +73,7 @@ export async function baixarMidiaMetaCloud(params: {
 
     return {
       kind: params.kind,
-      mimeType:
-        metaJson.mime_type || (params.kind === "audio" ? "audio/ogg" : "image/jpeg"),
+      mimeType: metaJson.mime_type || (params.kind === "audio" ? "audio/ogg" : "image/jpeg"),
       base64: buf.toString("base64"),
     };
   } catch (err) {

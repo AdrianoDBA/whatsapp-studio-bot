@@ -83,8 +83,20 @@ function isSensitiveFilename(nameOrRel: string): boolean {
       lower === "id_ed25519" ||
       lower === ".npmrc" ||
       lower === ".netrc" ||
+      lower === ".aws" ||
+      lower === ".kube" ||
+      lower === ".gnupg" ||
+      lower === "cookies" ||
+      lower === "login data" ||
+      lower === "calendar.sqlitedb" ||
+      lower.includes("keychain") ||
       lower.endsWith(".pem") ||
-      lower.endsWith(".key")
+      lower.endsWith(".key") ||
+      lower.endsWith(".p12") ||
+      lower.endsWith(".pfx") ||
+      lower.endsWith(".sqlite") ||
+      lower.endsWith(".sqlite3") ||
+      lower.endsWith(".db")
     ) {
       return true;
     }
@@ -180,6 +192,18 @@ export async function gerenciarArquivoSandbox(
       return { ok: false, error: `Pasta não encontrada: ${resolvedDir.label}.` };
     }
 
+    const baseDirInfo = resolveSafeReadOnlyDir(area, rootDir);
+    if (baseDirInfo.ok && fs.existsSync(baseDirInfo.dirPath)) {
+      const realBase = fs.realpathSync(/*turbopackIgnore: true*/ baseDirInfo.dirPath);
+      const realListTarget = fs.realpathSync(/*turbopackIgnore: true*/ resolvedDir.dirPath);
+      if (realListTarget !== realBase && !realListTarget.startsWith(realBase + path.sep)) {
+        return {
+          ok: false,
+          error: "Symlink apontando para fora da pasta autorizada bloqueado por segurança.",
+        };
+      }
+    }
+
     const entries = await fsp.readdir(/*turbopackIgnore: true*/ resolvedDir.dirPath, {
       withFileTypes: true,
     });
@@ -254,6 +278,26 @@ export async function gerenciarArquivoSandbox(
   if (!fs.existsSync(resolved.fullPath)) {
     return { ok: false, error: `Arquivo "${resolved.relativePath}" não encontrado.` };
   }
+
+  // Enforce realpath containment for reads outside workspace to block symlink escapes.
+  const baseCheck = resolveSafeReadOnlyDir(area, rootDir);
+  if (baseCheck.ok && fs.existsSync(baseCheck.dirPath)) {
+    const realBase = fs.realpathSync(/*turbopackIgnore: true*/ baseCheck.dirPath);
+    const realFile = fs.realpathSync(/*turbopackIgnore: true*/ resolved.fullPath);
+    if (realFile !== realBase && !realFile.startsWith(realBase + path.sep)) {
+      return {
+        ok: false,
+        error: "Symlink apontando para fora da pasta autorizada bloqueado por segurança.",
+      };
+    }
+    if (isSensitiveFilename(path.relative(realBase, realFile))) {
+      return {
+        ok: false,
+        error: "Acesso bloqueado a arquivo sensível de credenciais ou chave privada.",
+      };
+    }
+  }
+
   const st = await fsp.stat(/*turbopackIgnore: true*/ resolved.fullPath);
   if (!st.isFile() || st.size > 512 * 1024) {
     return { ok: false, error: "Arquivo inválido ou maior que 512 KB." };

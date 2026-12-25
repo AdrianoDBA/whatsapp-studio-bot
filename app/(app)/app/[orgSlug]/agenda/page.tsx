@@ -1,4 +1,5 @@
 import { requireOrgMember } from "@/lib/auth/guards";
+import { decryptFieldValue } from "@/lib/security/field-crypto";
 import { createClient } from "@/lib/supabase/server";
 import { AgendaClient } from "./agenda-client";
 
@@ -72,7 +73,11 @@ export default async function AgendaPage({ params }: Props) {
       : [60, 15],
     ownerMorningBriefingEnabled: ownerSettings?.owner_morning_briefing_enabled ?? true,
     ownerMorningBriefingTime: ownerSettings?.owner_morning_briefing_time ?? "08:00",
-    icsCalendarUrl: ownerSettings?.ics_calendar_url ?? "",
+    icsCalendarUrl:
+      decryptFieldValue(ownerSettings?.ics_calendar_url, {
+        organizationId: org.id,
+        field: "ics_calendar_url",
+      }) ?? "",
     useMacosCalendar: ownerSettings?.use_macos_calendar ?? false,
   };
 

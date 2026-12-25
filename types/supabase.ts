@@ -524,6 +524,9 @@ export type Database = {
           category: string;
           created_at: string;
           id: string;
+          lgpd_anonymized_at: string | null;
+          lgpd_consent_status: string;
+          lgpd_opt_out_at: string | null;
           name: string;
           nickname: string | null;
           organization_id: string;
@@ -540,6 +543,9 @@ export type Database = {
           category?: string;
           created_at?: string;
           id?: string;
+          lgpd_anonymized_at?: string | null;
+          lgpd_consent_status?: string;
+          lgpd_opt_out_at?: string | null;
           name: string;
           nickname?: string | null;
           organization_id: string;
@@ -556,6 +562,9 @@ export type Database = {
           category?: string;
           created_at?: string;
           id?: string;
+          lgpd_anonymized_at?: string | null;
+          lgpd_consent_status?: string;
+          lgpd_opt_out_at?: string | null;
           name?: string;
           nickname?: string | null;
           organization_id?: string;
@@ -1414,6 +1423,12 @@ export type Database = {
           city_name: string | null;
           created_at: string;
           ics_calendar_url: string | null;
+          lgpd_dpo_contact: string | null;
+          lgpd_last_purge_at: string | null;
+          lgpd_privacy_notice_enabled: boolean;
+          lgpd_privacy_notice_text: string | null;
+          lgpd_retention_messages_days: number;
+          lgpd_retention_runs_days: number;
           organization_id: string;
           owner_display_name: string | null;
           owner_morning_briefing_enabled: boolean;
@@ -1434,6 +1449,12 @@ export type Database = {
           city_name?: string | null;
           created_at?: string;
           ics_calendar_url?: string | null;
+          lgpd_dpo_contact?: string | null;
+          lgpd_last_purge_at?: string | null;
+          lgpd_privacy_notice_enabled?: boolean;
+          lgpd_privacy_notice_text?: string | null;
+          lgpd_retention_messages_days?: number;
+          lgpd_retention_runs_days?: number;
           organization_id: string;
           owner_display_name?: string | null;
           owner_morning_briefing_enabled?: boolean;
@@ -1454,6 +1475,12 @@ export type Database = {
           city_name?: string | null;
           created_at?: string;
           ics_calendar_url?: string | null;
+          lgpd_dpo_contact?: string | null;
+          lgpd_last_purge_at?: string | null;
+          lgpd_privacy_notice_enabled?: boolean;
+          lgpd_privacy_notice_text?: string | null;
+          lgpd_retention_messages_days?: number;
+          lgpd_retention_runs_days?: number;
           organization_id?: string;
           owner_display_name?: string | null;
           owner_morning_briefing_enabled?: boolean;
@@ -1621,6 +1648,53 @@ export type Database = {
             columns: ["run_as"];
             isOneToOne: false;
             referencedRelation: "profiles";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      security_audit_logs: {
+        Row: {
+          actor_type: string;
+          actor_user_id: string | null;
+          created_at: string;
+          event_type: string;
+          id: string;
+          metadata: Json;
+          organization_id: string;
+          severity: string;
+          summary: string;
+          target_ref: string | null;
+        };
+        Insert: {
+          actor_type?: string;
+          actor_user_id?: string | null;
+          created_at?: string;
+          event_type: string;
+          id?: string;
+          metadata?: Json;
+          organization_id: string;
+          severity?: string;
+          summary: string;
+          target_ref?: string | null;
+        };
+        Update: {
+          actor_type?: string;
+          actor_user_id?: string | null;
+          created_at?: string;
+          event_type?: string;
+          id?: string;
+          metadata?: Json;
+          organization_id?: string;
+          severity?: string;
+          summary?: string;
+          target_ref?: string | null;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "security_audit_logs_organization_id_fkey";
+            columns: ["organization_id"];
+            isOneToOne: false;
+            referencedRelation: "organizations";
             referencedColumns: ["id"];
           },
         ];
@@ -2038,6 +2112,8 @@ export type Database = {
           last_message_preview: string | null;
           lead_notes: string | null;
           lead_stage: string;
+          lgpd_notice_sent_at: string | null;
+          lgpd_opted_out: boolean;
           organization_id: string;
           pause_detail: string | null;
           pause_reason: string | null;
@@ -2065,6 +2141,8 @@ export type Database = {
           last_message_preview?: string | null;
           lead_notes?: string | null;
           lead_stage?: string;
+          lgpd_notice_sent_at?: string | null;
+          lgpd_opted_out?: boolean;
           organization_id: string;
           pause_detail?: string | null;
           pause_reason?: string | null;
@@ -2092,6 +2170,8 @@ export type Database = {
           last_message_preview?: string | null;
           lead_notes?: string | null;
           lead_stage?: string;
+          lgpd_notice_sent_at?: string | null;
+          lgpd_opted_out?: boolean;
           organization_id?: string;
           pause_detail?: string | null;
           pause_reason?: string | null;

@@ -88,6 +88,13 @@ export const navItems: NavItem[] = [
     group: "config",
     roles: ["owner", "admin"],
   },
+  {
+    path: "/settings/seguranca",
+    label: "Segurança & LGPD",
+    icon: ShieldIcon,
+    group: "config",
+    roles: ["owner", "admin"],
+  },
   { path: "/settings/profile", label: "Meu perfil", icon: UserIcon, group: "config" },
 ];
 

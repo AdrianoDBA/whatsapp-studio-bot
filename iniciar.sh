@@ -268,6 +268,42 @@ if [ "${ATENDEAI_NO_SLEEP:-1}" = "1" ] && command -v caffeinate >/dev/null 2>&1;
 fi
 
 # Carrega .env e .env.local ANTES de subir Gateway, Worker e Next.js (mesmo APP_SECRET e PORT=3000 em todos)
+# Garante segredos fortes no .env.local sem nunca sobrescrever ENCRYPTION_KEY já existente.
+if [ -f "$DIR/.env.local" ]; then
+  node -e '
+    const crypto = require("crypto");
+    const fs = require("fs");
+    const envPath = process.argv[1];
+    let text = fs.readFileSync(envPath, "utf8");
+    const lines = text.split(/\r?\n/);
+    const getVal = (k) => {
+      const line = lines.find((l) => l.trim().startsWith(k + "="));
+      return line ? line.slice(line.indexOf("=") + 1).trim() : "";
+    };
+    const setVal = (k, v) => {
+      const idx = lines.findIndex((l) => l.trim().startsWith(k + "="));
+      if (idx >= 0) lines[idx] = `${k}=${v}`;
+      else lines.push(`${k}=${v}`);
+    };
+    let changed = false;
+    const appSecret = getVal("APP_SECRET");
+    if (!appSecret || appSecret === "studio_bot_app_secret_2026" || appSecret.length < 24) {
+      setVal("APP_SECRET", crypto.randomBytes(32).toString("hex"));
+      changed = true;
+      console.log("🔐 APP_SECRET rotacionado com segredo criptográfico forte no .env.local.");
+    }
+    const gwSecret = getVal("WHATSAPP_GATEWAY_SECRET");
+    if (!gwSecret || gwSecret === "studio_bot_app_secret_2026" || gwSecret.length < 24) {
+      setVal("WHATSAPP_GATEWAY_SECRET", crypto.randomBytes(32).toString("hex"));
+      changed = true;
+      console.log("🔐 WHATSAPP_GATEWAY_SECRET gerado com segredo criptográfico forte no .env.local.");
+    }
+    if (changed) {
+      fs.writeFileSync(envPath, lines.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd() + "\n", { mode: 0o600 });
+    }
+  ' "$DIR/.env.local"
+fi
+
 set -a
 [ -f "$DIR/.env" ] && chmod 600 "$DIR/.env" 2>/dev/null || true
 [ -f "$DIR/.env.local" ] && chmod 600 "$DIR/.env.local" 2>/dev/null || true
@@ -277,6 +313,7 @@ set -a
 set +a
 export PORT=3000
 export NEXT_PORT=3000
+export HOSTNAME="${HOSTNAME:-127.0.0.1}"
 export ATENDEAI_LICENSE_FILE="$DIR/.atendeai-license.json"
 export NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}"
 export no_proxy="$NO_PROXY"
@@ -334,7 +371,7 @@ else
       trap "" INT HUP
       cd "'"$DIR"'"
       while true; do
-        PORT=3000 HOSTNAME=0.0.0.0 NODE_ENV=production node "'"$DIR"'/.next/standalone/server.js" >> "'"$DIR"'/logs/web.log" 2>&1 || true
+        PORT=3000 HOSTNAME="${HOSTNAME:-127.0.0.1}" NODE_ENV=production node "'"$DIR"'/.next/standalone/server.js" >> "'"$DIR"'/logs/web.log" 2>&1 || true
         echo "⚠️  Servidor Web encerrado — reiniciando em 2s..." >> "'"$DIR"'/logs/web.log"
         sleep 2
       done
@@ -345,7 +382,7 @@ else
       trap "" INT HUP
       cd "'"$DIR"'"
       while true; do
-        NODE_ENV=production npx next start -H 0.0.0.0 -p 3000 >> "'"$DIR"'/logs/web.log" 2>&1 || true
+        NODE_ENV=production npx next start -H "${HOSTNAME:-127.0.0.1}" -p 3000 >> "'"$DIR"'/logs/web.log" 2>&1 || true
         echo "⚠️  Servidor Web encerrado — reiniciando em 2s..." >> "'"$DIR"'/logs/web.log"
         sleep 2
       done

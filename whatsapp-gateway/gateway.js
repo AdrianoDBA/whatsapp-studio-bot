@@ -29,6 +29,7 @@ const {
   createRequireGatewayAuth,
   isSafePublicHttpsUrl,
   escapeHtml,
+  maskJidOrPhone,
 } = require("./lib/security");
 const {
   cleanAuthDirPreservingContacts,
@@ -66,9 +67,17 @@ const PORT = 5006;
 const NEXT_PORT = process.env.NEXT_PORT || "3000";
 const NEXT_WEBHOOK_URL =
   process.env.NEXT_WEBHOOK_URL || `http://127.0.0.1:${NEXT_PORT}/api/webhooks/whatsapp`;
-const APP_SECRET = process.env.APP_SECRET || "studio_bot_app_secret_2026";
+const APP_SECRET_RAW = (process.env.APP_SECRET || "").trim();
+const IS_PROD_GATEWAY = process.env.NODE_ENV === "production";
+const INSECURE_FALLBACK = "studio_bot_app_secret_2026";
+if (IS_PROD_GATEWAY && (!APP_SECRET_RAW || APP_SECRET_RAW === INSECURE_FALLBACK || APP_SECRET_RAW.length < 16)) {
+  console.error("[GATEWAY SECURITY ERROR] Strong APP_SECRET (>=16 chars) is required in production.");
+  process.exit(1);
+}
+const APP_SECRET = APP_SECRET_RAW || INSECURE_FALLBACK;
+const GATEWAY_BASE_SECRET = (process.env.WHATSAPP_GATEWAY_SECRET || "").trim() || APP_SECRET;
 const GATEWAY_AUTH_SECRET = crypto
-  .createHmac("sha256", process.env.WHATSAPP_GATEWAY_SECRET || APP_SECRET)
+  .createHmac("sha256", GATEWAY_BASE_SECRET)
   .update("atendeai-gateway-v1")
   .digest("hex");
 const AUTH_BASE_DIR =
@@ -167,7 +176,7 @@ async function handleIncomingMessage(session, sock, profileId, msg, type) {
     if (msg?.messageStubType === 2 || stubReason) {
       session.decryptFailures = (session.decryptFailures || 0) + 1;
       console.warn(
-        `[GATEWAY DECRYPT FAIL] profile=${profileId} remote=${remoteJid} participant=${msg?.key?.participant || ""} id=${msgId || "?"} fromMe=${Boolean(msg?.key?.fromMe)} reason=${stubReason || "ciphertext"}`,
+        `[GATEWAY DECRYPT FAIL] profile=${profileId} remote=${maskJidOrPhone(remoteJid)} participant=${maskJidOrPhone(msg?.key?.participant || "")} id=${msgId || "?"} fromMe=${Boolean(msg?.key?.fromMe)} reason=${stubReason || "ciphertext"}`,
       );
       if (/bad mac|no matching sessions|no session record|invalid prekey/i.test(stubReason)) {
         const suspectJid = msg?.key?.participant || remoteJid;
@@ -222,7 +231,7 @@ async function handleIncomingMessage(session, sock, profileId, msg, type) {
       );
     } else {
       console.log(
-        `[GATEWAY SKIP STALE APPEND] perfil: ${profileId} | remote: ${remoteJid} | idade: ${ageSec}s`,
+        `[GATEWAY SKIP STALE APPEND] perfil: ${profileId} | remote: ${maskJidOrPhone(remoteJid)} | idade: ${ageSec}s`,
       );
     }
     return;

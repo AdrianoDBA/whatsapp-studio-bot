@@ -25,6 +25,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { isAiConfigError } from "@/lib/ai/errors";
 import { resolveEmbeddingModel } from "@/lib/ai/resolve";
 import { logError } from "@/lib/logger";
+import { sanitizeRagChunkForPrompt } from "@/lib/security/prompt-guard";
 import type { Database } from "@/types/supabase";
 import { gerarEmbeddings, vetorParaTexto } from "./embed";
 import type { KnowledgeSearchHit, KnowledgeSearchResult, OrgScopedKnowledge } from "./types";
@@ -221,7 +222,7 @@ export async function searchKnowledgeBase(params: {
       documentId: linha.document_id,
       documentTitle: linha.document_title,
       seq: linha.seq,
-      content: linha.content,
+      content: sanitizeRagChunkForPrompt(linha.content),
       similarity: linha.similarity,
     }));
 

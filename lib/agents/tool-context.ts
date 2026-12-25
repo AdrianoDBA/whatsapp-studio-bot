@@ -340,6 +340,16 @@ function criarAcessos(supabase: SupabaseClient<Database>, organizationId: string
         supabase.from("schedules").update(patch).eq("organization_id", organizationId),
       delete: () => supabase.from("schedules").delete().eq("organization_id", organizationId),
     },
+    security_audit_logs: {
+      select: () =>
+        supabase.from("security_audit_logs").select("*").eq("organization_id", organizationId),
+      insert: (values: Omit<TablesInsert<"security_audit_logs">, "organization_id">) =>
+        supabase.from("security_audit_logs").insert({ ...values, organization_id: organizationId }),
+      update: (patch: Omit<TablesUpdate<"security_audit_logs">, "organization_id">) =>
+        supabase.from("security_audit_logs").update(patch).eq("organization_id", organizationId),
+      delete: () =>
+        supabase.from("security_audit_logs").delete().eq("organization_id", organizationId),
+    },
     service_items: {
       select: () =>
         supabase.from("service_items").select("*").eq("organization_id", organizationId),

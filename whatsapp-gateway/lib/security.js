@@ -56,6 +56,21 @@ function escapeHtml(raw) {
     .replace(/'/g, "&#39;");
 }
 
+function maskJidOrPhone(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  const atIdx = s.indexOf("@");
+  const base = atIdx >= 0 ? s.slice(0, atIdx) : s;
+  const suffix = atIdx >= 0 ? s.slice(atIdx) : "";
+  const digits = base.replace(/\D/g, "");
+  if (digits.length >= 8) {
+    const keepStart = digits.length >= 12 ? 4 : 2;
+    const maskedLen = Math.max(3, digits.length - keepStart - 4);
+    return `${digits.slice(0, keepStart)}${"*".repeat(maskedLen)}${digits.slice(-4)}${suffix}`;
+  }
+  return base.length <= 4 ? `****${suffix}` : `${base.slice(0, 2)}***${base.slice(-2)}${suffix}`;
+}
+
 module.exports = {
   SESSION_ID_RE,
   createIsValidSessionId,
@@ -63,4 +78,5 @@ module.exports = {
   createRequireGatewayAuth,
   isSafePublicHttpsUrl,
   escapeHtml,
+  maskJidOrPhone,
 };

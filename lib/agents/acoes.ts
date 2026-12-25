@@ -61,6 +61,8 @@ import { ResultadoDaAutomacao } from "@/lib/email/templates/resultado-da-automac
 import { logError } from "@/lib/logger";
 import { getNowPartsInTimezone } from "@/lib/personal/personal-context";
 import { resolveEmailSender } from "@/lib/secrets";
+import { recordSecurityAuditEvent } from "@/lib/security/audit-log";
+import { assertSafePublicHttpsUrl } from "@/lib/security/ssrf-guard";
 import { enviarParaCanalWhatsApp, type WhatsAppChannelPriority } from "@/lib/whatsapp/channels";
 import { enviarMensagemParaContatoWhatsApp, notificarDonoWhatsApp } from "@/lib/whatsapp/send";
 import type { Database } from "@/types/supabase";
@@ -527,6 +529,26 @@ export function criarAcoes(dep: Dependencias): Acoes {
             oQueEuFaria: { ...entrada, corpo: p.corpo },
             detalhe: fraseDoEnsaioDeHttp(p),
           };
+        }
+
+        // DNS-level SSRF protection when using the real network fetch.
+        // Offline unit tests injecting `dep.buscar` skip DNS lookup automatically.
+        if (!dep.buscar) {
+          const dnsCheck = await assertSafePublicHttpsUrl(p.url);
+          if (!dnsCheck.ok) {
+            if (dep.organizationId) {
+              void recordSecurityAuditEvent({
+                organizationId: dep.organizationId,
+                actorType: "system",
+                eventType: "security.ssrf_blocked",
+                severity: "warn",
+                targetRef: alvo.url.hostname,
+                summary: `Bloqueio SSRF/DNS em chamada HTTP de agente (${alvo.url.hostname}).`,
+                metadata: { method: p.metodo, hostname: alvo.url.hostname },
+              });
+            }
+            return { ok: false, erro: dnsCheck.error };
+          }
         }
 
         const buscar = dep.buscar ?? fetch;

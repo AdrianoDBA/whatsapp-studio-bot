@@ -1,5 +1,6 @@
 import { requireOrgMember } from "@/lib/auth/guards";
 import { getCurrentWeatherSummary } from "@/lib/personal/weather";
+import { decryptFieldValue } from "@/lib/security/field-crypto";
 import { createClient } from "@/lib/supabase/server";
 import { ContatosClient } from "./contatos-client";
 
@@ -35,12 +36,22 @@ export default async function ContatosPage({ params }: Props) {
       })
     : null;
 
+  const safeSettings = settings
+    ? {
+        ...settings,
+        ics_calendar_url: decryptFieldValue(settings.ics_calendar_url, {
+          organizationId: org.id,
+          field: "ics_calendar_url",
+        }),
+      }
+    : null;
+
   return (
     <ContatosClient
       orgSlug={orgSlug}
       orgName={org.name}
       initialContacts={contacts ?? []}
-      initialSettings={settings ?? null}
+      initialSettings={safeSettings}
       initialWeather={initialWeather}
       canManageSettings={canManageSettings}
     />

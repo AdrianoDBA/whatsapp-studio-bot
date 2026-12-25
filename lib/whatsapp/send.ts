@@ -1,5 +1,6 @@
 import { systemPool } from "@/lib/automation/pg";
 import { logError } from "@/lib/logger";
+import { decryptFieldValue } from "@/lib/security/field-crypto";
 import { gatewayAuthHeaders, getGatewayUrl } from "./gateway-client";
 
 const GATEWAY_URL = getGatewayUrl();
@@ -57,7 +58,10 @@ export async function enviarMensagemWhatsApp(params: {
 
   if (provider === "cloud_api") {
     const phoneNumberId = inst?.cloud_phone_number_id as string | null;
-    const accessToken = inst?.cloud_access_token as string | null;
+    const accessToken = decryptFieldValue(inst?.cloud_access_token as string | null, {
+      organizationId: params.organizationId,
+      field: "cloud_access_token",
+    });
     if (!phoneNumberId || !accessToken) {
       return {
         ok: false,

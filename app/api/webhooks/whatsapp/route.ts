@@ -5,6 +5,10 @@ import type { CommandLevel } from "@/lib/computer/mac-commands";
 import { getLicenseStatus } from "@/lib/license/verify";
 import { logError } from "@/lib/logger";
 import { isPersonalContact, resolveContactByPhone } from "@/lib/personal/personal-context";
+import { recordSecurityAuditEvent } from "@/lib/security/audit-log";
+import { decryptFieldValue } from "@/lib/security/field-crypto";
+import { maskPhone } from "@/lib/security/pii-redactor";
+import { checkWebhookContactRateLimit } from "@/lib/security/webhook-rate-limit";
 import { detectAutomatedBotSignature, detectConversationLoop } from "@/lib/whatsapp/bot-guard";
 import {
   agendarRespostaComDebounce,
@@ -18,7 +22,11 @@ import {
   type WhatsAppIncomingMedia,
 } from "@/lib/whatsapp/media";
 import { processarComandoDonoSelfChat } from "@/lib/whatsapp/owner-chat-commands";
-import { enviarMensagemWhatsApp, enviarPresencaWhatsApp } from "@/lib/whatsapp/send";
+import {
+  enviarMensagemWhatsApp,
+  enviarPresencaWhatsApp,
+  notificarDonoWhatsApp,
+} from "@/lib/whatsapp/send";
 import {
   handleGroupDirectShortcuts,
   resolveAuthorizedGroupChannel,
@@ -43,7 +51,9 @@ import {
 
 export const runtime = "nodejs";
 
-const VERIFY_TOKEN = process.env.WHATSAPP_VERIFY_TOKEN || "studio_verify_token_2026";
+const VERIFY_TOKEN =
+  process.env.WHATSAPP_VERIFY_TOKEN?.trim() ||
+  (process.env.NODE_ENV !== "production" ? "studio_verify_token_2026" : "");
 
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
@@ -51,7 +61,7 @@ export async function GET(req: Request) {
   const token = searchParams.get("hub.verify_token");
   const challenge = searchParams.get("hub.challenge");
 
-  if (mode === "subscribe" && timingSafeStringEqual(token, VERIFY_TOKEN)) {
+  if (mode === "subscribe" && VERIFY_TOKEN && timingSafeStringEqual(token, VERIFY_TOKEN)) {
     return new Response(challenge || "", { status: 200 });
   }
 
@@ -116,6 +126,19 @@ export async function POST(req: Request) {
           return;
         }
         const { org, matchedInstance } = resolved;
+
+        // Early idempotency guard for inbound retries (before media download/LLM).
+        if (!isGroup && !isSelfChat && !isFromMe && !body.human_takeover && providerMsgId) {
+          const dupMsgRes = await pool.query<{ id: string }>(
+            `SELECT id FROM public.whatsapp_messages
+             WHERE organization_id = $1 AND provider_msg_id = $2
+             LIMIT 1`,
+            [org.id, providerMsgId],
+          );
+          if (dupMsgRes.rows[0]) {
+            return;
+          }
+        }
 
         // Human Takeover: owner replied manually from phone/Web -> pause bot & log outbound message.
         const isHumanTakeover =
@@ -200,7 +223,7 @@ export async function POST(req: Request) {
           }
 
           console.log(
-            `[webhook/whatsapp] Human Takeover: ${contactPhone} pausado (${pauseMinutes > 0 ? `${pauseMinutes} min` : "indefinido"}, org=${org.id}).`,
+            `[webhook/whatsapp] Human Takeover: ${maskPhone(contactPhone)} pausado (${pauseMinutes > 0 ? `${pauseMinutes} min` : "indefinido"}, org=${org.id}).`,
           );
           return;
         }
@@ -247,7 +270,10 @@ export async function POST(req: Request) {
         // 2. Se veio áudio/imagem da Meta Cloud API, baixa os bytes agora
         let mediaToProcess: WhatsAppIncomingMedia | null = inlineMedia;
         if (!mediaToProcess && cloudMediaRef) {
-          const accessToken = matchedInstance?.cloud_access_token || undefined;
+          const accessToken = decryptFieldValue(matchedInstance?.cloud_access_token, {
+            organizationId: org.id,
+            field: "cloud_access_token",
+          });
           if (accessToken) {
             mediaToProcess = await baixarMidiaMetaCloud({
               mediaId: cloudMediaRef.id,
@@ -347,7 +373,7 @@ export async function POST(req: Request) {
              last_message_preview = EXCLUDED.last_message_preview,
              unread_count = public.whatsapp_conversations.unread_count + 1,
              updated_at = now()
-           RETURNING id, bot_paused, bot_paused_until, pause_reason, last_loop_alert_at, handoff_status, active_agent_id, instance_id`,
+           RETURNING id, bot_paused, bot_paused_until, pause_reason, last_loop_alert_at, handoff_status, active_agent_id, instance_id, lgpd_opted_out, lgpd_notice_sent_at`,
           [
             org.id,
             contactPhone,
@@ -358,17 +384,140 @@ export async function POST(req: Request) {
           ],
         );
 
-        const conversation = convRes.rows[0] as WebhookConversationRow;
+        const conversation = convRes.rows[0] as WebhookConversationRow & {
+          lgpd_opted_out?: boolean;
+          lgpd_notice_sent_at?: string | null;
+        };
 
         const insertedInboundRes = await pool.query<{ id: string }>(
           `INSERT INTO public.whatsapp_messages (
              organization_id, conversation_id, direction, sender_type, content, provider_msg_id
            )
            VALUES ($1, $2, 'inbound', 'contact', $3, $4)
+           ON CONFLICT (organization_id, provider_msg_id) WHERE provider_msg_id IS NOT NULL DO NOTHING
            RETURNING id`,
           [org.id, conversation.id, cleanText, providerMsgId],
         );
         const insertedInboundId = insertedInboundRes.rows[0]?.id ?? "";
+        if (providerMsgId && !insertedInboundId) {
+          // Concurrent duplicate delivery already inserted by another worker.
+          return;
+        }
+
+        // Per-contact sliding-window rate limiter for external individual chats
+        if (!isGroup && !isOwnerSender && !isSelfChat) {
+          const rl = checkWebhookContactRateLimit(`${org.id}:${contactPhone}`, 12);
+          if (!rl.allowed) {
+            console.warn(
+              `[webhook/whatsapp] Rate limit excedido para ${maskPhone(contactPhone)} (org=${org.id}).`,
+            );
+            void recordSecurityAuditEvent({
+              organizationId: org.id,
+              actorType: "contact",
+              eventType: "security.rate_limited",
+              severity: "warn",
+              targetRef: maskPhone(contactPhone),
+              summary: "Excesso de mensagens por minuto bloqueado pelo rate limit do webhook.",
+            });
+            return;
+          }
+
+          // LGPD titular commands (/privacidade, /esquecer, /descadastrar)
+          const lowerCmd = cleanText.trim().toLowerCase();
+          if (lowerCmd === "/privacidade" || lowerCmd === "privacidade lgpd") {
+            const dpoRes = await pool.query<{ lgpd_dpo_contact: string | null }>(
+              `SELECT lgpd_dpo_contact FROM public.owner_personal_settings WHERE organization_id = $1 LIMIT 1`,
+              [org.id],
+            );
+            const dpoContact = dpoRes.rows[0]?.lgpd_dpo_contact?.trim();
+            const privacyReply =
+              `🔒 *Aviso de Privacidade & LGPD — ${org.name}*\n\n` +
+              `Este atendimento utiliza assistência automatizada por IA para responder suas mensagens e registrar solicitações ou agendamentos.\n` +
+              `Seus dados (nome, telefone e histórico da conversa) são usados apenas para esse atendimento e protegidos com controle de acesso e retenção limitada.\n` +
+              (dpoContact ? `• Encarregado/Contato de Privacidade: ${dpoContact}\n` : "") +
+              `• Para interromper o atendimento automático e solicitar remoção/anonimização dos seus dados, envie */esquecer*.`;
+            const privSent = await enviarMensagemWhatsApp({
+              organizationId: org.id,
+              to: from,
+              text: privacyReply,
+              instanceId: matchedInstance?.id,
+              sessionKey: activeSessionKey,
+            });
+            if (privSent.ok) {
+              await pool.query(
+                `INSERT INTO public.whatsapp_messages (organization_id, conversation_id, direction, sender_type, content, provider_msg_id, agent_name)
+                 VALUES ($1, $2, 'outbound', 'ai', $3, $4, 'Privacidade & LGPD')`,
+                [org.id, conversation.id, privacyReply, privSent.messageId ?? null],
+              );
+              await pool.query(
+                `UPDATE public.whatsapp_conversations SET lgpd_notice_sent_at = COALESCE(lgpd_notice_sent_at, now()), updated_at = now() WHERE id = $1`,
+                [conversation.id],
+              );
+            }
+            return;
+          }
+
+          if (lowerCmd === "/esquecer" || lowerCmd === "/descadastrar" || lowerCmd === "/sair") {
+            await pool.query(
+              `UPDATE public.whatsapp_conversations
+               SET lgpd_opted_out = true,
+                   bot_paused = true,
+                   bot_paused_until = NULL,
+                   pause_reason = 'lgpd_opt_out',
+                   pause_detail = 'Titular solicitou opt-out/esquecimento via WhatsApp (LGPD Art. 18)',
+                   updated_at = now()
+               WHERE id = $1`,
+              [conversation.id],
+            );
+            await pool.query(
+              `UPDATE public.contacts
+               SET lgpd_consent_status = 'opted_out',
+                   lgpd_opt_out_at = now(),
+                   bot_mode = 'silencioso',
+                   updated_at = now()
+               WHERE organization_id = $1 AND (phone = $2 OR phone_last8 = $3)`,
+              [org.id, contactPhone, contactPhone.slice(-8)],
+            );
+            void recordSecurityAuditEvent({
+              organizationId: org.id,
+              actorType: "contact",
+              eventType: "lgpd.opt_out",
+              severity: "warn",
+              targetRef: maskPhone(contactPhone),
+              summary: "Titular solicitou opt-out/exclusão via comando no WhatsApp.",
+            });
+            const optOutReply =
+              `✅ *Solicitação registrada (LGPD)*\n\n` +
+              `O atendimento automático foi pausado imediatamente para o seu número e nossa equipe foi notificada para concluir a exclusão/anonimização dos seus dados, se desejar.`;
+            const optSent = await enviarMensagemWhatsApp({
+              organizationId: org.id,
+              to: from,
+              text: optOutReply,
+              instanceId: matchedInstance?.id,
+              sessionKey: activeSessionKey,
+            });
+            if (optSent.ok) {
+              await pool.query(
+                `INSERT INTO public.whatsapp_messages (organization_id, conversation_id, direction, sender_type, content, provider_msg_id, agent_name)
+                 VALUES ($1, $2, 'outbound', 'ai', $3, $4, 'Privacidade & LGPD')`,
+                [org.id, conversation.id, optOutReply, optSent.messageId ?? null],
+              );
+            }
+            void notificarDonoWhatsApp({
+              organizationId: org.id,
+              kind: "handoff",
+              text: `🔒 *Solicitação LGPD (/esquecer)*\nO contato ${maskPhone(contactPhone)} pediu opt-out/exclusão de dados pelo WhatsApp. A IA foi pausada automaticamente.\nVocê pode exportar ou anonimizar os dados em *Configurações → Segurança & LGPD*.`,
+            }).catch(() => {});
+            return;
+          }
+
+          if (conversation.lgpd_opted_out) {
+            console.log(
+              `[webhook/whatsapp] Contato ${maskPhone(contactPhone)} está em opt-out LGPD. Mensagem salva apenas na Inbox.`,
+            );
+            return;
+          }
+        }
 
         // Self-chat silent owner control commands (/bot, /pausar, /silenciar, /pausados)
         if (isSelfChat && isOwnerSender) {
@@ -441,11 +590,11 @@ export async function POST(req: Request) {
             conversation.bot_paused_until = null;
             conversation.pause_reason = null;
             console.log(
-              `[webhook/whatsapp] ${isStaleSelfChatTakeover ? "Auto-conversa do dono liberada de human_takeover" : "Pausa temporária expirada"}: bot reativado automaticamente para ${contactPhone} (org=${org.id}).`,
+              `[webhook/whatsapp] ${isStaleSelfChatTakeover ? "Auto-conversa do dono liberada de human_takeover" : "Pausa temporária expirada"}: bot reativado automaticamente para ${maskPhone(contactPhone)} (org=${org.id}).`,
             );
           } else {
             console.log(
-              `[webhook/whatsapp] Bot pausado (${conversation.pause_reason || "manual"}) para o contato ${contactPhone} (org=${org.id}). Mensagem salva na Inbox.`,
+              `[webhook/whatsapp] Bot pausado (${conversation.pause_reason || "manual"}) para o contato ${maskPhone(contactPhone)} (org=${org.id}). Mensagem salva na Inbox.`,
             );
             return;
           }
@@ -491,7 +640,7 @@ export async function POST(req: Request) {
 
           if (guardVerdict.blocked) {
             console.warn(
-              `[webhook/whatsapp] BotGuard (${guardVerdict.kind}) acionado para ${contactPhone}: ${guardVerdict.reason}`,
+              `[webhook/whatsapp] BotGuard (${guardVerdict.kind}) acionado para ${maskPhone(contactPhone)}: ${guardVerdict.reason}`,
             );
             await pausarPorBotLoop(
               pool,
@@ -587,7 +736,7 @@ export async function POST(req: Request) {
   } catch (err) {
     logError("whatsapp.webhook", err);
     return NextResponse.json(
-      { ok: false, error: err instanceof Error ? err.message : "Erro interno" },
+      { ok: false, error: "Erro interno no processamento do webhook." },
       { status: 500 },
     );
   }
