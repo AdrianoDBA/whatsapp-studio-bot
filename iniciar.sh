@@ -313,7 +313,8 @@ set -a
 set +a
 export PORT=3000
 export NEXT_PORT=3000
-export HOSTNAME="${HOSTNAME:-127.0.0.1}"
+export ATENDEAI_HOST="${ATENDEAI_HOST:-127.0.0.1}"
+export HOSTNAME="$ATENDEAI_HOST"
 export ATENDEAI_LICENSE_FILE="$DIR/.atendeai-license.json"
 export NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}"
 export no_proxy="$NO_PROXY"
@@ -371,7 +372,7 @@ else
       trap "" INT HUP
       cd "'"$DIR"'"
       while true; do
-        PORT=3000 HOSTNAME="${HOSTNAME:-127.0.0.1}" NODE_ENV=production node "'"$DIR"'/.next/standalone/server.js" >> "'"$DIR"'/logs/web.log" 2>&1 || true
+        PORT=3000 HOSTNAME="'"$ATENDEAI_HOST"'" NODE_ENV=production node "'"$DIR"'/.next/standalone/server.js" >> "'"$DIR"'/logs/web.log" 2>&1 || true
         echo "⚠️  Servidor Web encerrado — reiniciando em 2s..." >> "'"$DIR"'/logs/web.log"
         sleep 2
       done
@@ -382,7 +383,7 @@ else
       trap "" INT HUP
       cd "'"$DIR"'"
       while true; do
-        NODE_ENV=production npx next start -H "${HOSTNAME:-127.0.0.1}" -p 3000 >> "'"$DIR"'/logs/web.log" 2>&1 || true
+        NODE_ENV=production npx next start -H "'"$ATENDEAI_HOST"'" -p 3000 >> "'"$DIR"'/logs/web.log" 2>&1 || true
         echo "⚠️  Servidor Web encerrado — reiniciando em 2s..." >> "'"$DIR"'/logs/web.log"
         sleep 2
       done

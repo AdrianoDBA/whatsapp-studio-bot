@@ -58,8 +58,8 @@ export default async function SecurityLgpdPage({ params }: Props) {
   const hasPlaintextCloudToken = instancesRes.rows.some(
     (r) => Boolean(r.cloud_access_token) && !isEncryptedFieldValue(r.cloud_access_token),
   );
-  const hostBoundLocal =
-    (process.env.HOSTNAME || "127.0.0.1") === "127.0.0.1" || process.env.HOSTNAME === "localhost";
+  const effectiveBindHost = process.env.ATENDEAI_HOST || process.env.HOSTNAME || "127.0.0.1";
+  const hostBoundLocal = effectiveBindHost === "127.0.0.1" || effectiveBindHost === "localhost";
 
   const posture: SecurityPostureItem[] = [
     {
