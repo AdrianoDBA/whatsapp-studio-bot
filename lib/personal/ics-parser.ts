@@ -13,8 +13,16 @@ export type IcsDayEvent = {
 
 const ICS_CACHE = new Map<string, { expiresAt: number; rawText: string }>();
 const ICS_CACHE_TTL_MS = 10 * 60 * 1000;
-const MAX_ICS_BYTES = 2 * 1024 * 1024;
+const MAX_ICS_BYTES = 5 * 1024 * 1024;
 const MAX_REDIRECTS = 2;
+const MAX_RANGE_DAYS = 735;
+const ICS_FETCH_TIMEOUT_MS = 10_000;
+
+export type IcsRangeFetchResult = {
+  ok: boolean;
+  events: IcsDayEvent[];
+  warning: string | null;
+};
 
 /**
  * Checks whether an IPv4 or IPv6 literal belongs to loopback, private, link-local,
@@ -98,7 +106,11 @@ async function resolvesOnlyToPublicIps(hostname: string): Promise<boolean> {
 
 export function validatePublicHttpsUrl(rawUrl: string): URL | null {
   try {
-    const parsed = new URL(rawUrl.trim());
+    const trimmed = rawUrl.trim();
+    const normalized = /^webcal:\/\//i.test(trimmed)
+      ? `https://${trimmed.slice("webcal://".length)}`
+      : trimmed;
+    const parsed = new URL(normalized);
     if (parsed.protocol !== "https:") return null;
     if (!parsed.hostname || isPrivateOrLocalHostname(parsed.hostname)) return null;
     return parsed;
@@ -115,7 +127,7 @@ export function validateIcsCalendarUrl(
     return {
       ok: false,
       error:
-        "O link do calendário (.ics) precisa começar com https:// e apontar para um endereço público válido.",
+        "O link do calendário (.ics) precisa começar com https:// (ou webcal:// do iCloud) e apontar para um endereço público válido.",
     };
   }
   const host = parsed.hostname.toLowerCase();
@@ -222,25 +234,22 @@ function parseRruleParts(rrule: string): Record<string, string> {
 }
 
 function matchesRruleForDate(params: {
-  rrule: string;
+  parts: Record<string, string>;
   startDateIso: string;
   targetDateIso: string;
   targetWeekday: number;
-  timezone: string;
+  untilDateIso: string | null;
 }): boolean {
-  const parts = parseRruleParts(params.rrule);
-  const freq = parts.FREQ;
+  const freq = params.parts.FREQ;
   if (!freq || params.targetDateIso < params.startDateIso) return false;
 
-  if (parts.UNTIL) {
-    const untilParsed = parseIcsDateValue(parts.UNTIL, params.timezone);
-    if (untilParsed && params.targetDateIso > untilParsed.dateIso) {
-      return false;
-    }
+  if (params.untilDateIso && params.targetDateIso > params.untilDateIso) {
+    return false;
   }
 
+  const interval = Math.max(1, Number.parseInt(params.parts.INTERVAL || "1", 10) || 1);
+
   if (freq === "DAILY") {
-    const interval = Math.max(1, Number.parseInt(parts.INTERVAL || "1", 10) || 1);
     if (interval === 1) return true;
     const startMs = Date.parse(`${params.startDateIso}T12:00:00Z`);
     const targetMs = Date.parse(`${params.targetDateIso}T12:00:00Z`);
@@ -249,8 +258,8 @@ function matchesRruleForDate(params: {
   }
 
   if (freq === "WEEKLY") {
-    if (parts.BYDAY) {
-      const allowedDays = parts.BYDAY.split(",")
+    if (params.parts.BYDAY) {
+      const allowedDays = params.parts.BYDAY.split(",")
         .map((code) => ICS_BYDAY_TO_UTCDAY[code.replace(/^[-+]?\d+/, "")])
         .filter((d): d is number => typeof d === "number");
       if (allowedDays.length > 0 && !allowedDays.includes(params.targetWeekday)) {
@@ -260,7 +269,6 @@ function matchesRruleForDate(params: {
       const startWeekday = new Date(`${params.startDateIso}T12:00:00Z`).getUTCDay();
       if (startWeekday !== params.targetWeekday) return false;
     }
-    const interval = Math.max(1, Number.parseInt(parts.INTERVAL || "1", 10) || 1);
     if (interval === 1) return true;
     const startMs = Date.parse(`${params.startDateIso}T12:00:00Z`);
     const targetMs = Date.parse(`${params.targetDateIso}T12:00:00Z`);
@@ -269,27 +277,50 @@ function matchesRruleForDate(params: {
   }
 
   if (freq === "MONTHLY") {
-    return params.startDateIso.slice(8, 10) === params.targetDateIso.slice(8, 10);
+    if (params.startDateIso.slice(8, 10) !== params.targetDateIso.slice(8, 10)) return false;
+    if (interval === 1) return true;
+    const startY = Number(params.startDateIso.slice(0, 4));
+    const startM = Number(params.startDateIso.slice(5, 7));
+    const targetY = Number(params.targetDateIso.slice(0, 4));
+    const targetM = Number(params.targetDateIso.slice(5, 7));
+    const diffMonths = (targetY - startY) * 12 + (targetM - startM);
+    return diffMonths >= 0 && diffMonths % interval === 0;
   }
 
   if (freq === "YEARLY") {
-    return params.startDateIso.slice(5, 10) === params.targetDateIso.slice(5, 10);
+    if (params.startDateIso.slice(5, 10) !== params.targetDateIso.slice(5, 10)) return false;
+    if (interval === 1) return true;
+    const diffYears =
+      Number(params.targetDateIso.slice(0, 4)) - Number(params.startDateIso.slice(0, 4));
+    return diffYears >= 0 && diffYears % interval === 0;
   }
 
   return false;
 }
 
+function clampRangeEnd(startDateIso: string, endDateIso: string): string {
+  const maxEnd = addDaysToIsoDate(startDateIso, MAX_RANGE_DAYS);
+  return endDateIso > maxEnd ? maxEnd : endDateIso;
+}
+
 /**
- * Parses VEVENT blocks from an iCalendar (.ics) feed and returns events occurring on `targetDateIso`.
+ * Parses VEVENT blocks from an iCalendar (.ics) feed ONCE and expands events across
+ * `[startDateIso, endDateIso]` inclusive (capped at 735 days / ~2 years).
+ * Supports single events, RRULE (DAILY/WEEKLY/MONTHLY/YEARLY with INTERVAL/BYDAY/UNTIL/COUNT),
+ * and EXDATE exclusions.
  */
-export function parseIcsEventsForDate(
+export function parseIcsEventsForRange(
   icsText: string,
-  targetDateIso: string,
+  startDateIso: string,
+  endDateIso: string,
   timezone = "America/Sao_Paulo",
 ): IcsDayEvent[] {
+  const rangeStart = startDateIso <= endDateIso ? startDateIso : endDateIso;
+  const rawRangeEnd = startDateIso <= endDateIso ? endDateIso : startDateIso;
+  const rangeEnd = clampRangeEnd(rangeStart, rawRangeEnd);
+
   const unfolded = icsText.replace(/\r\n/g, "\n").replace(/\n[ \t]/g, "");
   const eventBlocks = unfolded.split(/BEGIN:VEVENT/i).slice(1);
-  const targetWeekday = new Date(`${targetDateIso}T12:00:00Z`).getUTCDay();
   const events: IcsDayEvent[] = [];
 
   for (const rawBlock of eventBlocks) {
@@ -307,6 +338,7 @@ export function parseIcsEventsForDate(
     let dtEndRaw = "";
     let rrule = "";
     let status = "";
+    const exdates = new Set<string>();
 
     for (const line of lines) {
       const colonIdx = line.indexOf(":");
@@ -320,73 +352,123 @@ export function parseIcsEventsForDate(
       else if (key === "DTEND") dtEndRaw = val;
       else if (key === "RRULE") rrule = val.toUpperCase();
       else if (key === "STATUS") status = val.toUpperCase();
+      else if (key === "EXDATE") {
+        for (const rawEx of val.split(",")) {
+          const parsedEx = parseIcsDateValue(rawEx, timezone);
+          if (parsedEx) exdates.add(parsedEx.dateIso);
+        }
+      }
     }
 
     if (!summary || !dtStartRaw || status === "CANCELLED") continue;
     const start = parseIcsDateValue(dtStartRaw, timezone);
     if (!start) continue;
-
-    let matchesToday = start.dateIso === targetDateIso;
-    if (!matchesToday && rrule) {
-      matchesToday = matchesRruleForDate({
-        rrule,
-        startDateIso: start.dateIso,
-        targetDateIso,
-        targetWeekday,
-        timezone,
-      });
-    }
-    if (!matchesToday) continue;
-
     const end = dtEndRaw ? parseIcsDateValue(dtEndRaw, timezone) : null;
-    events.push({
-      title: summary.slice(0, 120),
-      startTime: start.timeHm,
-      endTime: end?.timeHm ?? null,
-      allDay: start.allDay,
-      dateIso: targetDateIso,
-      uid: uid || null,
-      location: location ? location.slice(0, 160) : null,
-    });
+
+    const pushEvent = (dateIso: string) => {
+      if (exdates.has(dateIso)) return;
+      events.push({
+        title: summary.slice(0, 160),
+        startTime: start.timeHm,
+        endTime: end?.timeHm ?? null,
+        allDay: start.allDay,
+        dateIso,
+        uid: uid || null,
+        location: location ? location.slice(0, 200) : null,
+      });
+    };
+
+    if (!rrule) {
+      if (start.dateIso >= rangeStart && start.dateIso <= rangeEnd) {
+        pushEvent(start.dateIso);
+      }
+      continue;
+    }
+
+    const rruleParts = parseRruleParts(rrule);
+    const untilDateIso = rruleParts.UNTIL
+      ? (parseIcsDateValue(rruleParts.UNTIL, timezone)?.dateIso ?? null)
+      : null;
+    if (untilDateIso && untilDateIso < rangeStart) continue;
+    if (start.dateIso > rangeEnd) continue;
+
+    const maxCount = rruleParts.COUNT
+      ? Math.max(1, Number.parseInt(rruleParts.COUNT, 10) || 0)
+      : null;
+
+    const loopEnd = untilDateIso && untilDateIso < rangeEnd ? untilDateIso : rangeEnd;
+    // When COUNT is specified we need to start counting occurrences from DTSTART.
+    let cursor =
+      maxCount !== null ? start.dateIso : start.dateIso > rangeStart ? start.dateIso : rangeStart;
+    let occurrenceCount = 0;
+
+    // Safety guard so malformed RRULE + ancient DTSTART + COUNT cannot spin forever.
+    let steps = 0;
+    const maxSteps = maxCount !== null ? 5000 : MAX_RANGE_DAYS + 1;
+
+    while (cursor <= loopEnd && steps < maxSteps) {
+      steps += 1;
+      const targetWeekday = new Date(`${cursor}T12:00:00Z`).getUTCDay();
+      const matches =
+        cursor === start.dateIso ||
+        matchesRruleForDate({
+          parts: rruleParts,
+          startDateIso: start.dateIso,
+          targetDateIso: cursor,
+          targetWeekday,
+          untilDateIso,
+        });
+
+      if (matches && !exdates.has(cursor)) {
+        occurrenceCount += 1;
+        if (cursor >= rangeStart && cursor <= rangeEnd) {
+          pushEvent(cursor);
+        }
+        if (maxCount !== null && occurrenceCount >= maxCount) {
+          break;
+        }
+      }
+      cursor = addDaysToIsoDate(cursor, 1);
+    }
   }
 
-  return events.sort((a, b) => (a.startTime ?? "00:00").localeCompare(b.startTime ?? "00:00"));
+  return events.sort((a, b) => {
+    const dateCmp = (a.dateIso ?? "").localeCompare(b.dateIso ?? "");
+    if (dateCmp !== 0) return dateCmp;
+    return (a.startTime ?? "00:00").localeCompare(b.startTime ?? "00:00");
+  });
 }
 
 /**
- * Parses VEVENT blocks across `[startDateIso, endDateIso]` inclusive (capped at 31 days).
+ * Parses VEVENT blocks from an iCalendar (.ics) feed and returns events occurring on `targetDateIso`.
  */
-export function parseIcsEventsForRange(
+export function parseIcsEventsForDate(
   icsText: string,
-  startDateIso: string,
-  endDateIso: string,
+  targetDateIso: string,
   timezone = "America/Sao_Paulo",
 ): IcsDayEvent[] {
-  const out: IcsDayEvent[] = [];
-  let cursor = startDateIso;
-  for (let day = 0; day < 31 && cursor <= endDateIso; day += 1) {
-    const dayEvents = parseIcsEventsForDate(icsText, cursor, timezone);
-    for (const ev of dayEvents) {
-      out.push({ ...ev, dateIso: cursor });
-    }
-    cursor = addDaysToIsoDate(cursor, 1);
-  }
-  return out;
+  return parseIcsEventsForRange(icsText, targetDateIso, targetDateIso, timezone);
 }
 
-async function fetchIcsRawText(params: {
+async function fetchIcsRawTextDetailed(params: {
   url: string | null | undefined;
   bypassCache?: boolean;
-}): Promise<string> {
-  if (!params.url?.trim()) return "";
+}): Promise<{ ok: boolean; rawText: string; warning: string | null }> {
+  if (!params.url?.trim()) return { ok: true, rawText: "", warning: null };
   const check = validateIcsCalendarUrl(params.url);
-  if (!check.ok) return "";
+  if (!check.ok) {
+    return { ok: false, rawText: "", warning: check.error };
+  }
 
   const cacheKey = check.url.toString();
   if (!params.bypassCache) {
     const cached = ICS_CACHE.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
-      return cached.rawText;
+      return {
+        ok: Boolean(cached.rawText),
+        rawText: cached.rawText,
+        warning: cached.rawText ? null : "O endereço .ics não retornou um calendário válido.",
+      };
     }
   }
 
@@ -395,37 +477,76 @@ async function fetchIcsRawText(params: {
     let res: Response | null = null;
     for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
       if (!(await resolvesOnlyToPublicIps(currentUrl.hostname))) {
-        return "";
+        return {
+          ok: false,
+          rawText: "",
+          warning:
+            "O endereço .ics resolve para uma rede privada/local e foi bloqueado por segurança.",
+        };
       }
       const attemptRes = await fetch(currentUrl.toString(), {
         redirect: "manual",
-        signal: AbortSignal.timeout(5000),
+        signal: AbortSignal.timeout(ICS_FETCH_TIMEOUT_MS),
         headers: { Accept: "text/calendar,text/plain" },
       });
       if (attemptRes.status >= 300 && attemptRes.status < 400) {
         const location = attemptRes.headers.get("location");
-        if (!location || hop === MAX_REDIRECTS) return "";
+        if (!location || hop === MAX_REDIRECTS) {
+          return {
+            ok: false,
+            rawText: "",
+            warning: "O link .ics fez redirecionamentos demais ou inválidos.",
+          };
+        }
         const nextUrlRaw = new URL(location, currentUrl).toString();
         const nextCheck = validateIcsCalendarUrl(nextUrlRaw);
-        if (!nextCheck.ok) return "";
+        if (!nextCheck.ok) {
+          return { ok: false, rawText: "", warning: nextCheck.error };
+        }
         currentUrl = nextCheck.url;
         continue;
       }
       res = attemptRes;
       break;
     }
-    if (!res?.ok) return "";
+    if (!res?.ok) {
+      const statusCode = res?.status ?? 0;
+      return {
+        ok: false,
+        rawText: "",
+        warning: `Não foi possível baixar o calendário .ics (HTTP ${statusCode || "sem resposta"}). Confira se o link está ativo e compartilhado como somente-leitura.`,
+      };
+    }
     const buf = await res.arrayBuffer();
-    if (buf.byteLength > MAX_ICS_BYTES) return "";
+    if (buf.byteLength > MAX_ICS_BYTES) {
+      return {
+        ok: false,
+        rawText: "",
+        warning: "O arquivo .ics ultrapassou o limite de 5 MB.",
+      };
+    }
     const text = new TextDecoder("utf-8").decode(buf);
     if (!/BEGIN:VCALENDAR/i.test(text)) {
       ICS_CACHE.set(cacheKey, { expiresAt: Date.now() + ICS_CACHE_TTL_MS, rawText: "" });
-      return "";
+      return {
+        ok: false,
+        rawText: "",
+        warning:
+          "O link informado não retornou um arquivo iCalendar (.ics) válido (BEGIN:VCALENDAR ausente).",
+      };
     }
     ICS_CACHE.set(cacheKey, { expiresAt: Date.now() + ICS_CACHE_TTL_MS, rawText: text });
-    return text;
-  } catch {
-    return "";
+    return { ok: true, rawText: text, warning: null };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const isTimeout = /timeout|abort/i.test(msg);
+    return {
+      ok: false,
+      rawText: "",
+      warning: isTimeout
+        ? "Tempo esgotado ao baixar o calendário externo (.ics)."
+        : `Falha ao acessar o calendário externo (.ics): ${msg.slice(0, 120)}`,
+    };
   }
 }
 
@@ -434,9 +555,38 @@ export async function fetchTodayIcsEvents(params: {
   targetDateIso: string;
   timezone: string;
 }): Promise<IcsDayEvent[]> {
-  const rawText = await fetchIcsRawText({ url: params.url });
-  if (!rawText) return [];
-  return parseIcsEventsForDate(rawText, params.targetDateIso, params.timezone);
+  const fetched = await fetchIcsRawTextDetailed({ url: params.url });
+  if (!fetched.rawText) return [];
+  return parseIcsEventsForDate(fetched.rawText, params.targetDateIso, params.timezone);
+}
+
+export async function fetchIcsEventsForRangeDetailed(params: {
+  url: string | null | undefined;
+  startDateIso: string;
+  endDateIso: string;
+  timezone: string;
+  bypassCache?: boolean;
+}): Promise<IcsRangeFetchResult> {
+  if (!params.url?.trim()) {
+    return { ok: true, events: [], warning: null };
+  }
+  const fetched = await fetchIcsRawTextDetailed({
+    url: params.url,
+    bypassCache: params.bypassCache,
+  });
+  if (!fetched.ok || !fetched.rawText) {
+    return { ok: false, events: [], warning: fetched.warning };
+  }
+  return {
+    ok: true,
+    events: parseIcsEventsForRange(
+      fetched.rawText,
+      params.startDateIso,
+      params.endDateIso,
+      params.timezone,
+    ),
+    warning: null,
+  };
 }
 
 export async function fetchIcsEventsForRange(params: {
@@ -446,7 +596,6 @@ export async function fetchIcsEventsForRange(params: {
   timezone: string;
   bypassCache?: boolean;
 }): Promise<IcsDayEvent[]> {
-  const rawText = await fetchIcsRawText({ url: params.url, bypassCache: params.bypassCache });
-  if (!rawText) return [];
-  return parseIcsEventsForRange(rawText, params.startDateIso, params.endDateIso, params.timezone);
+  const detailed = await fetchIcsEventsForRangeDetailed(params);
+  return detailed.events;
 }

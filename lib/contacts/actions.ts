@@ -487,6 +487,7 @@ export async function salvarConfiguracaoPessoalAction(
     const supabase = await createClient();
 
     const icsRaw = parsed.data.icsCalendarUrl?.trim() || "";
+    let normalizedIcsUrl: string | null = null;
     if (icsRaw) {
       const icsCheck = validateIcsCalendarUrl(icsRaw);
       if (!icsCheck.ok) {
@@ -495,6 +496,7 @@ export async function salvarConfiguracaoPessoalAction(
           error: icsCheck.error,
         };
       }
+      normalizedIcsUrl = icsCheck.url.toString();
     }
 
     let resolvedCity = parsed.data.cityName?.trim() || null;
@@ -529,7 +531,7 @@ export async function salvarConfiguracaoPessoalAction(
         city_lat: lat,
         city_lon: lon,
         timezone,
-        ics_calendar_url: icsRaw || null,
+        ics_calendar_url: normalizedIcsUrl,
         quick_status: parsed.data.quickStatus,
         quick_status_note: parsed.data.quickStatusNote?.trim() || null,
         quick_status_until: quickUntil,

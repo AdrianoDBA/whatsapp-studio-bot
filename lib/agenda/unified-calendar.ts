@@ -1,6 +1,9 @@
 import type pg from "pg";
-import { fetchIcsEventsForRange } from "@/lib/personal/ics-parser";
-import { fetchMacOsCalendarEvents } from "@/lib/personal/macos-calendar";
+import { fetchIcsEventsForRangeDetailed } from "@/lib/personal/ics-parser";
+import {
+  fetchMacOsCalendarEvents,
+  type MacOsCalendarAuthStatus,
+} from "@/lib/personal/macos-calendar";
 import { getNowPartsInTimezone } from "@/lib/personal/personal-context";
 
 export type CalendarEventSource = "atendeai" | "ics" | "macos";
@@ -90,11 +93,46 @@ export function mergeAndDedupeCalendarEvents(
   return out;
 }
 
+function normalizeSearchText(raw: string): string {
+  return raw
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function filterCalendarEventsByQuery(
+  events: readonly UnifiedCalendarEvent[],
+  query: string | null | undefined,
+): UnifiedCalendarEvent[] {
+  const normalizedQuery = normalizeSearchText(query ?? "");
+  if (!normalizedQuery) return [...events];
+  const tokens = normalizedQuery.split(" ").filter(Boolean);
+  if (tokens.length === 0) return [...events];
+
+  return events.filter((ev) => {
+    const haystack = normalizeSearchText(
+      [
+        ev.title,
+        ev.location ?? "",
+        ev.clientName ?? "",
+        ev.notes ?? "",
+        ev.category ?? "",
+        ev.protocol ?? "",
+      ].join(" "),
+    );
+    return haystack.includes(normalizedQuery) || tokens.every((tok) => haystack.includes(tok));
+  });
+}
+
 export function addDaysIso(dateIso: string, deltaDays: number): string {
   const dt = new Date(`${dateIso}T12:00:00Z`);
   dt.setUTCDate(dt.getUTCDate() + deltaDays);
   return dt.toISOString().slice(0, 10);
 }
+
+const MAX_UNIFIED_RANGE_DAYS = 735;
 
 export function buildMinutesEndTime(startHm: string, durationMinutes: number): string {
   const [hStr, mStr] = startHm.split(":");
@@ -145,6 +183,7 @@ export async function loadUnifiedOwnerAgenda(params: {
   organizationId: string;
   startDateIso?: string;
   endDateIso?: string;
+  query?: string;
   bypassCache?: boolean;
 }): Promise<{
   settings: OwnerAgendaSettings;
@@ -153,17 +192,27 @@ export async function loadUnifiedOwnerAgenda(params: {
   events: UnifiedCalendarEvent[];
   sourcesStatus: {
     atendeaiCount: number;
+    icsEnabled: boolean;
     icsCount: number;
+    icsWarning: string | null;
+    macosEnabled: boolean;
     macosCount: number;
+    macosStatus: "disabled" | MacOsCalendarAuthStatus;
     macosWarning: string | null;
   };
 }> {
   const settings = await loadOwnerAgendaSettings(params.pool, params.organizationId);
   const nowInfo = getNowPartsInTimezone(new Date(), settings.timezone);
-  const startDateIso = params.startDateIso || nowInfo.dateIso;
-  const endDateIso = params.endDateIso || addDaysIso(startDateIso, 7);
+  const rawStart = params.startDateIso || nowInfo.dateIso;
+  const rawEnd = params.endDateIso || addDaysIso(rawStart, 7);
+  const startDateIso = rawStart <= rawEnd ? rawStart : rawEnd;
+  const unorderedEnd = rawStart <= rawEnd ? rawEnd : rawStart;
+  const maxAllowedEnd = addDaysIso(startDateIso, MAX_UNIFIED_RANGE_DAYS);
+  const endDateIso = unorderedEnd > maxAllowedEnd ? maxAllowedEnd : unorderedEnd;
+  const icsEnabled = Boolean(settings.ics_calendar_url?.trim());
+  const macosEnabled = Boolean(settings.use_macos_calendar);
 
-  const [aptsRes, icsEvents, macResult] = await Promise.all([
+  const [aptsRes, icsResult, macResult] = await Promise.all([
     params.pool.query(
       `SELECT id, protocol, client_name, client_phone, service_name,
               scheduled_date::text AS scheduled_date,
@@ -175,26 +224,26 @@ export async function loadUnifiedOwnerAgenda(params: {
          AND scheduled_date >= $2::date
          AND scheduled_date <= $3::date
        ORDER BY scheduled_date ASC, scheduled_time ASC
-       LIMIT 200`,
+       LIMIT 500`,
       [params.organizationId, startDateIso, endDateIso],
     ),
-    settings.ics_calendar_url
-      ? fetchIcsEventsForRange({
+    icsEnabled
+      ? fetchIcsEventsForRangeDetailed({
           url: settings.ics_calendar_url,
           startDateIso,
           endDateIso,
           timezone: settings.timezone,
           bypassCache: params.bypassCache,
         })
-      : Promise.resolve([]),
-    settings.use_macos_calendar
+      : Promise.resolve({ ok: true, events: [], warning: null }),
+    macosEnabled
       ? fetchMacOsCalendarEvents({
           startDateIso,
           endDateIso,
           timezone: settings.timezone,
           bypassCache: params.bypassCache,
         })
-      : Promise.resolve({ ok: true as const, events: [] }),
+      : Promise.resolve({ ok: true as const, status: "authorized" as const, events: [] }),
   ]);
 
   const atendeaiEvents: UnifiedCalendarEvent[] = (aptsRes.rows ?? []).map((row) => {
@@ -222,7 +271,7 @@ export async function loadUnifiedOwnerAgenda(params: {
     };
   });
 
-  const externalIcsEvents: UnifiedCalendarEvent[] = icsEvents.map((ev) => {
+  const externalIcsEvents: UnifiedCalendarEvent[] = icsResult.events.map((ev) => {
     const dateIso = ev.dateIso || startDateIso;
     const stableId = ev.uid || normalizeTitleForDedupe(ev.title);
     return {
@@ -247,13 +296,17 @@ export async function loadUnifiedOwnerAgenda(params: {
     allDay: ev.allDay,
     location: ev.location ?? null,
     category: ev.calendarName,
+    notes: ev.notes ?? null,
   }));
 
-  const events = mergeAndDedupeCalendarEvents([
+  const mergedEvents = mergeAndDedupeCalendarEvents([
     ...atendeaiEvents,
     ...externalIcsEvents,
     ...macosEvents,
   ]);
+  const events = params.query?.trim()
+    ? filterCalendarEventsByQuery(mergedEvents, params.query)
+    : mergedEvents;
 
   return {
     settings,
@@ -262,9 +315,13 @@ export async function loadUnifiedOwnerAgenda(params: {
     events,
     sourcesStatus: {
       atendeaiCount: atendeaiEvents.length,
+      icsEnabled,
       icsCount: externalIcsEvents.length,
+      icsWarning: icsEnabled ? icsResult.warning : null,
+      macosEnabled,
       macosCount: macosEvents.length,
-      macosWarning: macResult.ok ? null : macResult.reason,
+      macosStatus: macosEnabled ? macResult.status : "disabled",
+      macosWarning: macosEnabled && !macResult.ok ? macResult.reason : null,
     },
   };
 }

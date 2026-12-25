@@ -1,11 +1,12 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { describe, expect, it, vi } from "vitest";
 import {
+  filterCalendarEventsByQuery,
   mergeAndDedupeCalendarEvents,
   normalizeReminderMinutesList,
   type UnifiedCalendarEvent,
 } from "@/lib/agenda/unified-calendar";
-import { criarAcoesDoMotor } from "@/lib/agents/acoes";
+import { criarAcoesDoMotor, formatAgendaConsultationReport } from "@/lib/agents/acoes";
 import type { ToolContext } from "@/lib/agents/tool-context";
 import { consultarAgenda } from "@/lib/agents/tools/consultar-agenda";
 import { gerenciarCompromisso } from "@/lib/agents/tools/gerenciar-compromisso";
@@ -15,7 +16,7 @@ import {
   isMorningBriefingTime,
   isWithinMinuteWindow,
 } from "@/lib/automation/owner-agenda-reminders";
-import { parseIcsEventsForRange } from "@/lib/personal/ics-parser";
+import { parseIcsEventsForRange, validateIcsCalendarUrl } from "@/lib/personal/ics-parser";
 import type { Database } from "@/types/supabase";
 
 describe("Agenda Unificada e Avisos Proativos do Dono", () => {
@@ -220,5 +221,138 @@ describe("Agenda Unificada e Avisos Proativos do Dono", () => {
       ctx,
     )) as Record<string, unknown>;
     expect(String(writeOut.erro)).toContain("Bloqueado por segurança");
+  });
+
+  it("parseIcsEventsForRange suporta janela de 2 anos (2026-2027), YEARLY, COUNT e EXDATE", () => {
+    const ics = [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "BEGIN:VEVENT",
+      "UID:ev-next-year",
+      "SUMMARY:Conferência Anual 2027",
+      "LOCATION:Auditório Central",
+      "DTSTART;VALUE=DATE:20270806",
+      "DTEND;VALUE=DATE:20270807",
+      "END:VEVENT",
+      "BEGIN:VEVENT",
+      "UID:ev-yearly",
+      "SUMMARY:Renovação de domínio",
+      "DTSTART:20260315T120000Z",
+      "DTEND:20260315T130000Z",
+      "RRULE:FREQ=YEARLY",
+      "END:VEVENT",
+      "BEGIN:VEVENT",
+      "UID:ev-count-exdate",
+      "SUMMARY:Sprint Review",
+      "DTSTART:20261201T150000Z",
+      "DTEND:20261201T160000Z",
+      "RRULE:FREQ=WEEKLY;COUNT=3",
+      "EXDATE:20261208T150000Z",
+      "END:VEVENT",
+      "END:VCALENDAR",
+    ].join("\r\n");
+
+    const range = parseIcsEventsForRange(ics, "2026-01-01", "2027-12-31", "America/Sao_Paulo");
+
+    expect(
+      range.some(
+        (e) =>
+          e.dateIso === "2027-08-06" &&
+          e.title === "Conferência Anual 2027" &&
+          e.allDay === true &&
+          e.location === "Auditório Central",
+      ),
+    ).toBe(true);
+    expect(range.filter((e) => e.title === "Renovação de domínio").map((e) => e.dateIso)).toEqual([
+      "2026-03-15",
+      "2027-03-15",
+    ]);
+    // COUNT=3 with EXDATE on 2026-12-08 yields 2026-12-01, 2026-12-15, 2026-12-22
+    expect(range.filter((e) => e.title === "Sprint Review").map((e) => e.dateIso)).toEqual([
+      "2026-12-01",
+      "2026-12-15",
+      "2026-12-22",
+    ]);
+  });
+
+  it("validateIcsCalendarUrl converte webcal:// para https:// mantendo bloqueio de IPs privados", () => {
+    const icloud = validateIcsCalendarUrl("webcal://p01-caldav.icloud.com/published/2/example");
+    expect(icloud.ok).toBe(true);
+    if (icloud.ok) {
+      expect(icloud.url.toString()).toBe("https://p01-caldav.icloud.com/published/2/example");
+    }
+
+    expect(validateIcsCalendarUrl("webcal://127.0.0.1/cal.ics").ok).toBe(false);
+    expect(validateIcsCalendarUrl("http://p01-caldav.icloud.com/published/2/example").ok).toBe(
+      false,
+    );
+  });
+
+  it("filterCalendarEventsByQuery busca sem diferenciar acentos ou maiúsculas", () => {
+    const events: UnifiedCalendarEvent[] = [
+      {
+        eventKey: "1",
+        source: "ics",
+        title: "Conferência Anual 2027",
+        dateIso: "2027-08-06",
+        startTime: null,
+        endTime: null,
+        allDay: true,
+        location: "Auditório Sul",
+      },
+      {
+        eventKey: "2",
+        source: "atendeai",
+        title: "Alinhamento semanal",
+        dateIso: "2026-12-29",
+        startTime: "09:00",
+        endTime: "10:00",
+        allDay: false,
+      },
+    ];
+
+    expect(filterCalendarEventsByQuery(events, "conferencia 2027")).toHaveLength(1);
+    expect(filterCalendarEventsByQuery(events, "auditorio")).toHaveLength(1);
+    expect(filterCalendarEventsByQuery(events, "inexistente")).toHaveLength(0);
+  });
+
+  it("formatAgendaConsultationReport inclui status das fontes e alerta quando sincronização externa falha ou está desativada", () => {
+    const disabledReport = formatAgendaConsultationReport({
+      startDateIso: "2026-01-01",
+      endDateIso: "2027-12-31",
+      query: "Conferência",
+      events: [],
+      sourcesStatus: {
+        atendeaiCount: 0,
+        icsEnabled: false,
+        icsCount: 0,
+        icsWarning: null,
+        macosEnabled: false,
+        macosCount: 0,
+        macosStatus: "disabled",
+        macosWarning: null,
+      },
+    });
+    expect(disabledReport).toContain("Calendário externo (.ics): não configurado");
+    expect(disabledReport).toContain("Calendário do Mac / iCloud: desativado");
+    expect(disabledReport).toContain("AVISO IMPORTANTE DE SINCRONIZAÇÃO");
+
+    const permissionReport = formatAgendaConsultationReport({
+      startDateIso: "2026-01-01",
+      endDateIso: "2027-12-31",
+      events: [],
+      sourcesStatus: {
+        atendeaiCount: 2,
+        icsEnabled: false,
+        icsCount: 0,
+        icsWarning: null,
+        macosEnabled: true,
+        macosCount: 0,
+        macosStatus: "not_determined",
+        macosWarning: "Permissão do Calendário do Mac ainda não autorizada.",
+      },
+    });
+    expect(permissionReport).toContain("not_determined");
+    expect(permissionReport).toContain("AVISO IMPORTANTE DE SINCRONIZAÇÃO");
   });
 });

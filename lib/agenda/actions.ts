@@ -5,6 +5,7 @@ import type { z } from "zod";
 import type { ActionResult } from "@/lib/action-result";
 import {
   addDaysIso,
+  loadOwnerAgendaSettings,
   loadUnifiedOwnerAgenda,
   normalizeReminderMinutesList,
   type UnifiedCalendarEvent,
@@ -14,6 +15,11 @@ import { formatOwnerMorningBriefing } from "@/lib/automation/owner-agenda-remind
 import { systemPool } from "@/lib/automation/pg";
 import { logError } from "@/lib/logger";
 import { validateIcsCalendarUrl } from "@/lib/personal/ics-parser";
+import {
+  clearMacOsCalendarCache,
+  type MacOsCalendarAuthStatus,
+  requestMacOsCalendarAccess,
+} from "@/lib/personal/macos-calendar";
 import { getNowPartsInTimezone } from "@/lib/personal/personal-context";
 import { createClient } from "@/lib/supabase/server";
 import { notificarDonoWhatsApp } from "@/lib/whatsapp/send";
@@ -356,16 +362,31 @@ export async function excluirRegistroAgenteAction(
   }
 }
 
+export type AgendaPreviewRangePreset = "7d" | "30d" | "year_and_next";
+
 export type AgendaPreviewResult = {
   startDateIso: string;
   endDateIso: string;
+  query: string | null;
   events: UnifiedCalendarEvent[];
   sourcesStatus: {
     atendeaiCount: number;
+    icsEnabled: boolean;
     icsCount: number;
+    icsWarning: string | null;
+    macosEnabled: boolean;
     macosCount: number;
+    macosStatus: "disabled" | MacOsCalendarAuthStatus;
     macosWarning: string | null;
   };
+};
+
+export type MacOsCalendarAuthActionResult = {
+  granted: boolean;
+  status: MacOsCalendarAuthStatus;
+  calendarCount: number;
+  calendars: string[];
+  message: string;
 };
 
 export async function salvarConfiguracaoAvisosAgendaAction(
@@ -381,11 +402,13 @@ export async function salvarConfiguracaoAvisosAgendaAction(
     }
 
     const icsRaw = parsed.data.icsCalendarUrl.trim();
+    let normalizedIcsUrl: string | null = null;
     if (icsRaw) {
       const check = validateIcsCalendarUrl(icsRaw);
       if (!check.ok) {
         return { ok: false, error: check.error };
       }
+      normalizedIcsUrl = check.url.toString();
     }
 
     const { org } = await requireOrgRole({
@@ -402,7 +425,7 @@ export async function salvarConfiguracaoAvisosAgendaAction(
         owner_reminder_minutes: minutes,
         owner_morning_briefing_enabled: parsed.data.ownerMorningBriefingEnabled,
         owner_morning_briefing_time: parsed.data.ownerMorningBriefingTime,
-        ics_calendar_url: icsRaw || null,
+        ics_calendar_url: normalizedIcsUrl,
         use_macos_calendar: parsed.data.useMacosCalendar,
         updated_at: new Date().toISOString(),
       },
@@ -414,6 +437,7 @@ export async function salvarConfiguracaoAvisosAgendaAction(
       return { ok: false, error: "Não foi possível salvar suas configurações de avisos." };
     }
 
+    clearMacOsCalendarCache();
     revalidatePath(`/app/${parsed.data.orgSlug}/agenda`);
     revalidatePath(`/app/${parsed.data.orgSlug}/contatos`);
     return { ok: true };
@@ -423,8 +447,55 @@ export async function salvarConfiguracaoAvisosAgendaAction(
   }
 }
 
+export async function autorizarCalendarioMacAction(input: {
+  orgSlug: string;
+}): Promise<ActionResult<MacOsCalendarAuthActionResult>> {
+  try {
+    const { org } = await requireOrgRole({
+      orgSlug: input.orgSlug,
+      roles: ["owner", "admin"],
+    });
+    const auth = await requestMacOsCalendarAccess();
+    if (auth.granted) {
+      const supabase = await createClient();
+      const { error } = await supabase.from("owner_personal_settings").upsert(
+        {
+          organization_id: org.id,
+          use_macos_calendar: true,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "organization_id" },
+      );
+      if (error) {
+        logError("agenda.autorizarCalendarioMac.upsert", error);
+      }
+      clearMacOsCalendarCache();
+      revalidatePath(`/app/${input.orgSlug}/agenda`);
+      revalidatePath(`/app/${input.orgSlug}/contatos`);
+    }
+
+    return {
+      ok: true,
+      data: {
+        granted: auth.granted,
+        status: auth.status,
+        calendarCount: auth.calendarCount,
+        calendars: auth.calendars,
+        message: auth.granted
+          ? `Calendário do Mac autorizado! ${auth.calendarCount} calendário(s) disponível(is).`
+          : auth.reason || "Permissão ainda não concedida no macOS.",
+      },
+    };
+  } catch (err) {
+    logError("agenda.autorizarCalendarioMacAction", err);
+    return { ok: false, error: "Não foi possível solicitar permissão do Calendário do Mac." };
+  }
+}
+
 export async function testarLeituraAgendaUnificadaAction(input: {
   orgSlug: string;
+  rangePreset?: AgendaPreviewRangePreset;
+  query?: string;
 }): Promise<ActionResult<AgendaPreviewResult>> {
   try {
     const { org } = await requireOrgRole({
@@ -432,12 +503,25 @@ export async function testarLeituraAgendaUnificadaAction(input: {
       roles: ["owner", "admin"],
     });
     const pool = systemPool();
-    const nowInfo = getNowPartsInTimezone(new Date(), "America/Sao_Paulo");
+    const settings = await loadOwnerAgendaSettings(pool, org.id);
+    const nowInfo = getNowPartsInTimezone(new Date(), settings.timezone);
+    const preset: AgendaPreviewRangePreset = input.rangePreset ?? "year_and_next";
+    const currentYear = Number(nowInfo.dateIso.slice(0, 4));
+    const startDateIso = preset === "year_and_next" ? `${currentYear}-01-01` : nowInfo.dateIso;
+    const endDateIso =
+      preset === "7d"
+        ? addDaysIso(nowInfo.dateIso, 7)
+        : preset === "30d"
+          ? addDaysIso(nowInfo.dateIso, 30)
+          : `${currentYear + 1}-12-31`;
+    const query = input.query?.trim() || undefined;
+
     const loaded = await loadUnifiedOwnerAgenda({
       pool,
       organizationId: org.id,
-      startDateIso: nowInfo.dateIso,
-      endDateIso: addDaysIso(nowInfo.dateIso, 7),
+      startDateIso,
+      endDateIso,
+      query,
       bypassCache: true,
     });
     return {
@@ -445,6 +529,7 @@ export async function testarLeituraAgendaUnificadaAction(input: {
       data: {
         startDateIso: loaded.startDateIso,
         endDateIso: loaded.endDateIso,
+        query: query ?? null,
         events: loaded.events,
         sourcesStatus: loaded.sourcesStatus,
       },

@@ -8,6 +8,7 @@ import {
   RefreshCwIcon,
   SaveIcon,
   SendIcon,
+  ShieldCheckIcon,
   TriangleAlertIcon,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
@@ -19,7 +20,9 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
+  type AgendaPreviewRangePreset,
   type AgendaPreviewResult,
+  autorizarCalendarioMacAction,
   enviarTesteAvisoAgendaAction,
   salvarConfiguracaoAvisosAgendaAction,
   testarLeituraAgendaUnificadaAction,
@@ -76,6 +79,8 @@ export function OwnerRemindersTab({
   );
   const [icsUrl, setIcsUrl] = useState(initialSettings.icsCalendarUrl);
   const [useMacos, setUseMacos] = useState(initialSettings.useMacosCalendar);
+  const [rangePreset, setRangePreset] = useState<AgendaPreviewRangePreset>("year_and_next");
+  const [previewQuery, setPreviewQuery] = useState("");
   const [preview, setPreview] = useState<AgendaPreviewResult | null>(null);
 
   function toggleOffset(minutes: number) {
@@ -108,16 +113,51 @@ export function OwnerRemindersTab({
     });
   }
 
+  function handleAuthorizeMac() {
+    startTransition(async () => {
+      const res = await autorizarCalendarioMacAction({ orgSlug });
+      if (!res.ok || !res.data) {
+        toast.error(res.ok ? "Resposta inválida do macOS." : res.error);
+        return;
+      }
+      if (res.data.granted) {
+        setUseMacos(true);
+        toast.success(res.data.message);
+        router.refresh();
+        const previewRes = await testarLeituraAgendaUnificadaAction({
+          orgSlug,
+          rangePreset,
+          query: previewQuery,
+        });
+        if (previewRes.ok && previewRes.data) {
+          setPreview(previewRes.data);
+        }
+      } else {
+        toast.warning(res.data.message);
+      }
+    });
+  }
+
   function handleTestRead() {
     startTransition(async () => {
-      const res = await testarLeituraAgendaUnificadaAction({ orgSlug });
+      const res = await testarLeituraAgendaUnificadaAction({
+        orgSlug,
+        rangePreset,
+        query: previewQuery,
+      });
       if (!res.ok) {
         toast.error(res.error || "Não foi possível ler sua agenda.");
         return;
       }
       if (res.data) {
         setPreview(res.data);
-        toast.success(`${res.data.events.length} compromisso(s) encontrados nos próximos 7 dias.`);
+        const label =
+          rangePreset === "7d"
+            ? "nos próximos 7 dias"
+            : rangePreset === "30d"
+              ? "nos próximos 30 dias"
+              : "neste ano e no próximo";
+        toast.success(`${res.data.events.length} compromisso(s) encontrados ${label}.`);
       }
     });
   }
@@ -269,29 +309,70 @@ export function OwnerRemindersTab({
               <span className="font-medium text-foreground">
                 “Endereço secreto no formato iCal”
               </span>
-              . No iCloud: compartilhe o calendário como público somente-leitura e troque{" "}
-              <code>webcal://</code> por <code>https://</code>.
+              . No iCloud: compartilhe o calendário como público somente-leitura e cole o link{" "}
+              <code>webcal://</code> ou <code>https://</code> diretamente (convertemos
+              automaticamente).
             </p>
           </div>
 
-          <div className="flex items-center justify-between gap-4 rounded-lg border border-border/70 p-3">
+          <div className="flex flex-col gap-3 rounded-lg border border-border/70 p-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <p className="font-medium text-sm">Ler app Calendário do Mac (Calendar.app)</p>
+              <p className="font-medium text-sm">
+                Ler app Calendário do Mac / iCloud (EventKit nativo)
+              </p>
               <p className="text-muted-foreground text-xs">
-                Somente leitura local no macOS. Na primeira execução, libere a permissão em Ajustes
-                do Sistema → Privacidade → Automação.
+                Somente leitura local no macOS — inclui calendários do iPhone/iCloud sincronizados e
+                eventos recorrentes. Na primeira vez, clique em “Autorizar Calendário do Mac” ou
+                libere em Ajustes do Sistema → Privacidade e Segurança → Calendários.
               </p>
             </div>
-            <label className="inline-flex cursor-pointer items-center gap-2 text-xs">
-              <input
-                type="checkbox"
-                checked={useMacos}
-                disabled={!podeEditar || isPending}
-                onChange={(e) => setUseMacos(e.target.checked)}
-                className="h-4 w-4 accent-primary"
-              />
-              {useMacos ? "Ativo" : "Desativado"}
-            </label>
+            <div className="flex shrink-0 items-center gap-3">
+              {podeEditar && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={isPending}
+                  onClick={handleAuthorizeMac}
+                  className="h-8 gap-1.5 text-xs"
+                >
+                  <ShieldCheckIcon className="h-3.5 w-3.5" />
+                  Autorizar Calendário do Mac
+                </Button>
+              )}
+              <label className="inline-flex cursor-pointer items-center gap-2 text-xs">
+                <input
+                  type="checkbox"
+                  checked={useMacos}
+                  disabled={!podeEditar || isPending}
+                  onChange={(e) => setUseMacos(e.target.checked)}
+                  className="h-4 w-4 accent-primary"
+                />
+                {useMacos ? "Ativo" : "Desativado"}
+              </label>
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-2 rounded-lg border border-border/60 bg-muted/20 p-3 sm:flex-row sm:items-center">
+            <select
+              value={rangePreset}
+              disabled={isPending}
+              onChange={(e) => setRangePreset(e.target.value as AgendaPreviewRangePreset)}
+              className="h-8 rounded-md border border-input bg-background px-2 text-xs"
+              aria-label="Período de teste da agenda"
+            >
+              <option value="year_and_next">Este ano + próximo ano</option>
+              <option value="30d">Próximos 30 dias</option>
+              <option value="7d">Próximos 7 dias</option>
+            </select>
+            <Input
+              type="text"
+              value={previewQuery}
+              disabled={isPending}
+              onChange={(e) => setPreviewQuery(e.target.value)}
+              placeholder="Buscar compromisso (opcional)..."
+              className="h-8 text-xs"
+            />
           </div>
 
           <div className="flex flex-wrap gap-2 pt-1">
@@ -336,18 +417,38 @@ export function OwnerRemindersTab({
             <div className="mt-3 space-y-2 rounded-lg border border-border/70 bg-muted/30 p-3">
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span className="font-medium">
-                  Próximos 7 dias ({preview.startDateIso} → {preview.endDateIso}):
+                  Período ({preview.startDateIso} → {preview.endDateIso})
+                  {preview.query ? ` • busca "${preview.query}"` : ""}:
                 </span>
                 <Badge variant="outline" className="text-[11px]">
                   AtendeAI: {preview.sourcesStatus.atendeaiCount}
                 </Badge>
-                <Badge variant="outline" className="text-[11px]">
-                  .ics: {preview.sourcesStatus.icsCount}
+                <Badge
+                  variant={preview.sourcesStatus.icsWarning ? "destructive" : "outline"}
+                  className="text-[11px]"
+                >
+                  .ics:{" "}
+                  {!preview.sourcesStatus.icsEnabled
+                    ? "não configurado"
+                    : preview.sourcesStatus.icsWarning
+                      ? "erro"
+                      : preview.sourcesStatus.icsCount}
                 </Badge>
-                <Badge variant="outline" className="text-[11px]">
-                  Mac: {preview.sourcesStatus.macosCount}
+                <Badge
+                  variant={preview.sourcesStatus.macosWarning ? "destructive" : "outline"}
+                  className="text-[11px]"
+                >
+                  Mac:{" "}
+                  {!preview.sourcesStatus.macosEnabled
+                    ? "desativado"
+                    : preview.sourcesStatus.macosWarning
+                      ? preview.sourcesStatus.macosStatus
+                      : preview.sourcesStatus.macosCount}
                 </Badge>
               </div>
+              {preview.sourcesStatus.icsWarning && (
+                <p className="text-[11px] text-amber-500">{preview.sourcesStatus.icsWarning}</p>
+              )}
               {preview.sourcesStatus.macosWarning && (
                 <p className="text-[11px] text-amber-500">{preview.sourcesStatus.macosWarning}</p>
               )}
@@ -357,7 +458,7 @@ export function OwnerRemindersTab({
                 </p>
               ) : (
                 <div className="divide-y divide-border/50">
-                  {preview.events.slice(0, 15).map((ev) => (
+                  {preview.events.slice(0, 50).map((ev) => (
                     <div
                       key={ev.eventKey}
                       className="flex flex-wrap items-center justify-between gap-2 py-1.5 text-xs"
@@ -376,6 +477,12 @@ export function OwnerRemindersTab({
                       </Badge>
                     </div>
                   ))}
+                  {preview.events.length > 50 && (
+                    <p className="pt-2 text-[11px] text-muted-foreground">
+                      Mostrando os primeiros 50 de {preview.events.length} compromissos. Use o campo
+                      de busca acima para filtrar.
+                    </p>
+                  )}
                 </div>
               )}
             </div>

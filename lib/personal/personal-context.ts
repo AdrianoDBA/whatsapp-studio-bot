@@ -13,6 +13,7 @@ import {
 export { inferCategoryFromRelationshipLabel };
 
 import { fetchTodayIcsEvents, type IcsDayEvent } from "./ics-parser";
+import { fetchMacOsCalendarEvents } from "./macos-calendar";
 import { getCurrentWeatherSummary, type WeatherSummary } from "./weather";
 
 export type ResolvedContactRow = {
@@ -34,6 +35,7 @@ export type OwnerPersonalSettingsRow = {
   city_lon: number | null;
   timezone: string;
   ics_calendar_url: string | null;
+  use_macos_calendar?: boolean;
   quick_status: OwnerQuickStatus;
   quick_status_note: string | null;
   quick_status_until: string | null;
@@ -565,7 +567,7 @@ export async function loadPersonalReplyContext(params: {
 }> {
   const settingsRes = await params.pool.query(
     `SELECT owner_display_name, city_name, city_lat, city_lon, timezone, ics_calendar_url,
-            quick_status, quick_status_note, quick_status_until
+            use_macos_calendar, quick_status, quick_status_note, quick_status_until
      FROM public.owner_personal_settings
      WHERE organization_id = $1
      LIMIT 1`,
@@ -575,7 +577,7 @@ export async function loadPersonalReplyContext(params: {
   const timezone = settings?.timezone || "America/Sao_Paulo";
   const nowInfo = getNowPartsInTimezone(new Date(), timezone);
 
-  const [aptsRes, icsEvents, weather] = await Promise.all([
+  const [aptsRes, icsEvents, macResult, weather] = await Promise.all([
     params.pool.query(
       `SELECT service_name, scheduled_time::text AS scheduled_time, duration_minutes, category, status
        FROM public.appointments
@@ -590,6 +592,19 @@ export async function loadPersonalReplyContext(params: {
       targetDateIso: nowInfo.dateIso,
       timezone,
     }),
+    settings?.use_macos_calendar
+      ? fetchMacOsCalendarEvents({
+          startDateIso: nowInfo.dateIso,
+          endDateIso: nowInfo.dateIso,
+          timezone,
+        })
+      : Promise.resolve({
+          ok: true as const,
+          status: "authorized" as const,
+          calendarCount: 0,
+          calendars: [],
+          events: [],
+        }),
     getCurrentWeatherSummary({
       lat: settings?.city_lat ?? null,
       lon: settings?.city_lon ?? null,
@@ -597,6 +612,18 @@ export async function loadPersonalReplyContext(params: {
       timezone,
     }),
   ]);
+
+  const externalEvents: IcsDayEvent[] = [
+    ...icsEvents,
+    ...macResult.events.map((ev) => ({
+      title: ev.title,
+      startTime: ev.startTime,
+      endTime: ev.endTime,
+      allDay: ev.allDay,
+      dateIso: ev.dateIso,
+      location: ev.location,
+    })),
+  ];
 
   const effectiveCategory =
     params.contact.category !== "outro"
@@ -612,7 +639,7 @@ export async function loadPersonalReplyContext(params: {
     audience,
     settings,
     appointments: (aptsRes.rows ?? []) as LocalAppointmentLite[],
-    icsEvents,
+    icsEvents: externalEvents,
     nowTimeHm: nowInfo.timeHm,
     nowDateIso: nowInfo.dateIso,
   });

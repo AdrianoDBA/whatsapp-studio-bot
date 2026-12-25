@@ -42,7 +42,12 @@
  * ⚠️ FALA COM O BANCO (grava o passo). Não importe de componente `"use client"`.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { addDaysIso, loadUnifiedOwnerAgenda } from "@/lib/agenda/unified-calendar";
+import {
+  addDaysIso,
+  loadOwnerAgendaSettings,
+  loadUnifiedOwnerAgenda,
+  type UnifiedCalendarEvent,
+} from "@/lib/agenda/unified-calendar";
 import { systemPool } from "@/lib/automation/pg";
 import { executarReceitaLocal } from "@/lib/computer/executor";
 import {
@@ -152,7 +157,85 @@ export type PedidoDeArquivoSandbox = {
 export type PedidoDeConsultaAgendaDono = {
   dataInicio?: string;
   dataFim?: string;
+  busca?: string;
+  forcarAtualizacao?: boolean;
 };
+
+export function formatAgendaConsultationReport(params: {
+  startDateIso: string;
+  endDateIso: string;
+  query?: string | null;
+  events: readonly UnifiedCalendarEvent[];
+  sourcesStatus: {
+    atendeaiCount: number;
+    icsEnabled: boolean;
+    icsCount: number;
+    icsWarning: string | null;
+    macosEnabled: boolean;
+    macosCount: number;
+    macosStatus: string;
+    macosWarning: string | null;
+  };
+}): string {
+  const queryText = params.query?.trim() || "";
+  const header = queryText
+    ? `Busca "${queryText}" no período ${params.startDateIso} a ${params.endDateIso}:`
+    : `Agenda no período ${params.startDateIso} a ${params.endDateIso}:`;
+
+  const maxLines = 60;
+  const eventLines =
+    params.events.length === 0
+      ? [
+          queryText
+            ? `Nenhum compromisso encontrado para "${queryText}" entre ${params.startDateIso} e ${params.endDateIso}.`
+            : `Nenhum compromisso encontrado entre ${params.startDateIso} e ${params.endDateIso}.`,
+        ]
+      : params.events
+          .slice(0, maxLines)
+          .map(
+            (ev) =>
+              `${ev.dateIso} ${ev.allDay ? "Dia inteiro" : (ev.startTime ?? "--:--")} — ${ev.title} (${ev.source})${ev.protocol ? ` [${ev.protocol}]` : ""}${ev.clientName && ev.clientName !== ev.title ? ` • ${ev.clientName}` : ""}${ev.location ? ` • ${ev.location}` : ""}`,
+          );
+
+  if (params.events.length > maxLines) {
+    eventLines.push(
+      `... e mais ${params.events.length - maxLines} compromisso(s) (refine com data_inicio/data_fim ou busca).`,
+    );
+  }
+
+  const s = params.sourcesStatus;
+  const icsLine = !s.icsEnabled
+    ? "Calendário externo (.ics): não configurado"
+    : s.icsWarning
+      ? `Calendário externo (.ics): ERRO — ${s.icsWarning}`
+      : `Calendário externo (.ics): ativo (${s.icsCount} no período)`;
+
+  const macLine = !s.macosEnabled
+    ? "Calendário do Mac / iCloud: desativado"
+    : s.macosWarning
+      ? `Calendário do Mac / iCloud: aguardando permissão/aviso (${s.macosStatus}) — ${s.macosWarning}`
+      : `Calendário do Mac / iCloud: ativo (${s.macosCount} no período)`;
+
+  const lines = [
+    header,
+    ...eventLines,
+    "",
+    "--- Status das fontes de calendário ---",
+    `- AtendeAI (agenda interna): ativa (${s.atendeaiCount} no período)`,
+    `- ${icsLine}`,
+    `- ${macLine}`,
+  ];
+
+  const hasSyncGap =
+    (!s.icsEnabled && !s.macosEnabled) || Boolean(s.icsWarning) || Boolean(s.macosWarning);
+  if (hasSyncGap) {
+    lines.push(
+      "⚠️ AVISO IMPORTANTE DE SINCRONIZAÇÃO: A agenda externa (Agenda iOS / iCloud / Google / Mac) NÃO está totalmente sincronizada agora. Informe isso com transparência ao dono, explique qual fonte está desativada ou sem permissão, e NUNCA afirme que a sincronização externa foi concluída com sucesso.",
+    );
+  }
+
+  return lines.join("\n");
+}
 
 export type PedidoDeGestaoCompromissoDono = {
   acao: "criar" | "remarcar" | "cancelar" | "concluir";
@@ -712,6 +795,8 @@ export function criarAcoes(dep: Dependencias): Acoes {
       const entrada = {
         dataInicio: p.dataInicio ?? null,
         dataFim: p.dataFim ?? null,
+        busca: p.busca ?? null,
+        forcarAtualizacao: Boolean(p.forcarAtualizacao),
       };
       return comRastro("consultar_agenda_dono", entrada, async () => {
         if (!dep.consultarAgendaDono) {
@@ -991,24 +1076,50 @@ export function criarAcoesDoMotor(p: {
         };
       }
       const pool = systemPool();
+      const settings = await loadOwnerAgendaSettings(pool, p.organizationId);
+      const nowInfo = getNowPartsInTimezone(new Date(), settings.timezone);
+      const currentYear = Number(nowInfo.dateIso.slice(0, 4));
+      const hasQuery = Boolean(pedido.busca?.trim());
+
+      let startDateIso = pedido.dataInicio;
+      let endDateIso = pedido.dataFim;
+      if (!startDateIso && !endDateIso) {
+        if (hasQuery) {
+          startDateIso = `${currentYear}-01-01`;
+          endDateIso = `${currentYear + 1}-12-31`;
+        } else {
+          startDateIso = nowInfo.dateIso;
+          endDateIso = addDaysIso(nowInfo.dateIso, 30);
+        }
+      } else if (startDateIso && !endDateIso) {
+        endDateIso = addDaysIso(startDateIso, 30);
+      } else if (!startDateIso && endDateIso) {
+        startDateIso = nowInfo.dateIso <= endDateIso ? nowInfo.dateIso : `${currentYear}-01-01`;
+      }
+
       const loaded = await loadUnifiedOwnerAgenda({
         pool,
         organizationId: p.organizationId,
-        startDateIso: pedido.dataInicio,
-        endDateIso: pedido.dataFim,
+        startDateIso,
+        endDateIso,
+        query: pedido.busca,
+        bypassCache: Boolean(pedido.forcarAtualizacao),
       });
-      const summaryLines =
-        loaded.events.length === 0
-          ? [`Nenhum compromisso entre ${loaded.startDateIso} e ${loaded.endDateIso}.`]
-          : loaded.events.map(
-              (ev) =>
-                `${ev.dateIso} ${ev.allDay ? "Dia inteiro" : (ev.startTime ?? "--:--")} — ${ev.title} (${ev.source})${ev.protocol ? ` [${ev.protocol}]` : ""}${ev.clientName && ev.clientName !== ev.title ? ` • ${ev.clientName}` : ""}${ev.location ? ` • ${ev.location}` : ""}`,
-            );
+
+      const detalhe = formatAgendaConsultationReport({
+        startDateIso: loaded.startDateIso,
+        endDateIso: loaded.endDateIso,
+        query: pedido.busca,
+        events: loaded.events,
+        sourcesStatus: loaded.sourcesStatus,
+      });
+
       return {
         ok: true,
-        detalhe: summaryLines.join("\n"),
+        detalhe,
         dados: {
           periodo: { inicio: loaded.startDateIso, fim: loaded.endDateIso },
+          busca: pedido.busca?.trim() || null,
           total: loaded.events.length,
           fontes: loaded.sourcesStatus,
           compromissos: loaded.events.map((ev) => ({
