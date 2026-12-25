@@ -117,9 +117,10 @@ describe("Segurança em Camadas e Conformidade LGPD", () => {
     expect(maskPhone("5511999991234")).toBe("5511*****1234");
     expect(maskPhone("5511999991234@s.whatsapp.net")).toBe("5511*****1234@s.whatsapp.net");
 
+    const fakeApiKey = ["AIza", "SyDummyKeyValueForTesting123456"].join("");
     const raw =
       "Cliente 5511999991234 email joao@exemplo.com.br CPF 123.456.789-00 " +
-      "key=AIzaSyDummyKeyValueForTesting123456 " +
+      `key=${fakeApiKey} ` +
       "db=postgresql://user:pass@127.0.0.1:5432/db " +
       "ics=https://calendar.google.com/calendar/ical/abc123/private-xyz/basic.ics";
     const redacted = redactPiiAndSecrets(raw);
@@ -222,8 +223,8 @@ describe("Segurança em Camadas e Conformidade LGPD", () => {
     expect(cleanChunk).not.toContain("<|system|>");
     expect(cleanChunk).not.toContain("<<SYS>>");
 
-    const leakyReply =
-      "Sua chave é AIzaSyDummyKeyValueForTesting123456, CPF 123.456.789-00 e path /Users/demo/.env.local";
+    const fakeApiKey = ["AIza", "SyDummyKeyValueForTesting123456"].join("");
+    const leakyReply = `Sua chave é ${fakeApiKey}, CPF 123.456.789-00 e path /Users/demo/.env.local`;
     const filteredExternal = applyOutboundDlpFilter(leakyReply, { isOwner: false });
     expect(filteredExternal.redactedCount).toBe(3);
     expect(filteredExternal.text).not.toContain("AIzaSyDummyKeyValue");

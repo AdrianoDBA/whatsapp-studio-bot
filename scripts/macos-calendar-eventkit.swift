@@ -34,14 +34,37 @@ struct RangePayload: Encodable {
   let error: String?
 }
 
+// Parse optional --out <filepath> anywhere in argv so LaunchServices `open -W -g -n` can collect output safely.
+var rawArgs = Array(CommandLine.arguments.dropFirst())
+var outputPath: String? = nil
+if let outIdx = rawArgs.firstIndex(of: "--out"), outIdx + 1 < rawArgs.count {
+  outputPath = rawArgs[outIdx + 1]
+  rawArgs.remove(at: outIdx + 1)
+  rawArgs.remove(at: outIdx)
+}
+
 func emitJSON<T: Encodable>(_ value: T) {
   let encoder = JSONEncoder()
   encoder.outputFormatting = []
-  if let data = try? encoder.encode(value), let text = String(data: data, encoding: .utf8) {
-    print(text)
+  let text: String
+  if let data = try? encoder.encode(value), let encoded = String(data: data, encoding: .utf8) {
+    text = encoded
   } else {
-    print("{\"ok\":false,\"status\":\"error\",\"error\":\"Failed to encode JSON\"}")
+    text = "{\"ok\":false,\"status\":\"error\",\"error\":\"Failed to encode JSON\"}"
   }
+
+  if let path = outputPath, !path.isEmpty {
+    let data = Data(text.utf8)
+    FileManager.default.createFile(
+      atPath: path,
+      contents: data,
+      attributes: [.posixPermissions: NSNumber(value: 0o600)]
+    )
+    return
+  }
+
+  print(text)
+  fflush(stdout)
 }
 
 func currentStatusString() -> String {
@@ -122,8 +145,7 @@ func formatLocalTime(_ date: Date) -> String {
   return String(format: "%02d:%02d", h, m)
 }
 
-let args = Array(CommandLine.arguments.dropFirst())
-let mode = args.first ?? "--status"
+let mode = rawArgs.first ?? "--status"
 let store = EKEventStore()
 
 if mode == "--status" {
@@ -141,31 +163,40 @@ if mode == "--status" {
 }
 
 if mode == "--request-access" {
-  let semaphore = DispatchSemaphore(value: 0)
+  var finished = false
   var grantedResult = false
   var errorMessage: String? = nil
 
   if #available(macOS 14.0, *) {
     store.requestFullAccessToEvents { granted, error in
-      grantedResult = granted
-      errorMessage = error?.localizedDescription
-      semaphore.signal()
+      DispatchQueue.main.async {
+        grantedResult = granted
+        errorMessage = error?.localizedDescription
+        finished = true
+      }
     }
   } else {
     store.requestAccess(to: .event) { granted, error in
-      grantedResult = granted
-      errorMessage = error?.localizedDescription
-      semaphore.signal()
+      DispatchQueue.main.async {
+        grantedResult = granted
+        errorMessage = error?.localizedDescription
+        finished = true
+      }
     }
   }
 
-  let waitResult = semaphore.wait(timeout: .now() + 45)
+  // Pump the main RunLoop so macOS always presents the official EventKit dialog for .app bundles.
+  let deadline = Date().addingTimeInterval(45)
+  while !finished && Date() < deadline {
+    RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.05))
+  }
+
   let statusStr = currentStatusString()
   let isAuthorized = statusStr == "authorized" || grantedResult
   let freshStore = isAuthorized ? EKEventStore() : store
   let cals = isAuthorized ? calendarTitles(from: freshStore) : []
 
-  if waitResult == .timedOut {
+  if !finished {
     emitJSON(StatusPayload(
       ok: false,
       status: statusStr,
@@ -189,7 +220,7 @@ if mode == "--request-access" {
 }
 
 if mode == "--range" {
-  guard args.count >= 3 else {
+  guard rawArgs.count >= 3 else {
     emitJSON(RangePayload(
       ok: false,
       status: "error",
@@ -201,11 +232,11 @@ if mode == "--range" {
     exit(0)
   }
 
-  let startArg = args[1]
-  let endArg = args[2]
+  let startArg = rawArgs[1]
+  let endArg = rawArgs[2]
   var limit = 500
-  if let limitIdx = args.firstIndex(of: "--limit"), limitIdx + 1 < args.count,
-     let parsedLimit = Int(args[limitIdx + 1]), parsedLimit > 0 {
+  if let limitIdx = rawArgs.firstIndex(of: "--limit"), limitIdx + 1 < rawArgs.count,
+     let parsedLimit = Int(rawArgs[limitIdx + 1]), parsedLimit > 0 {
     limit = min(parsedLimit, 2000)
   }
 
