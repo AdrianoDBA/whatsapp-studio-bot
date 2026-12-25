@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -17,6 +18,7 @@ import {
   isWithinMinuteWindow,
 } from "@/lib/automation/owner-agenda-reminders";
 import { parseIcsEventsForRange, validateIcsCalendarUrl } from "@/lib/personal/ics-parser";
+import { resolveEventKitProjectRoot } from "@/lib/personal/macos-calendar";
 import type { Database } from "@/types/supabase";
 
 describe("Agenda Unificada e Avisos Proativos do Dono", () => {
@@ -354,5 +356,12 @@ describe("Agenda Unificada e Avisos Proativos do Dono", () => {
     });
     expect(permissionReport).toContain("not_determined");
     expect(permissionReport).toContain("AVISO IMPORTANTE DE SINCRONIZAÇÃO");
+  });
+
+  it("resolveEventKitProjectRoot encontra a raiz do projeto quando executado em .next/standalone", () => {
+    const projectRoot = process.cwd();
+    const standaloneCwd = path.join(projectRoot, ".next", "standalone");
+    expect(resolveEventKitProjectRoot(standaloneCwd)).toBe(projectRoot);
+    expect(resolveEventKitProjectRoot(projectRoot)).toBe(projectRoot);
   });
 });

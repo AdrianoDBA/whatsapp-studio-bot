@@ -89,12 +89,35 @@ const MACOS_ERROR_CACHE_TTL_MS = 20 * 1000;
 
 let compilePromise: Promise<{ cmd: string; prefixArgs: string[] }> | null = null;
 
+export function resolveEventKitProjectRoot(startCwd = process.cwd()): string {
+  const candidates = [
+    process.env.ATENDEAI_PROJECT_ROOT?.trim() || "",
+    startCwd,
+    path.resolve(startCwd, ".."),
+    path.resolve(startCwd, "..", ".."),
+    path.resolve(startCwd, "..", "..", ".."),
+  ].filter(Boolean);
+
+  for (const dir of candidates) {
+    const hasScript = fs.existsSync(
+      /* turbopackIgnore: true */ path.join(dir, "scripts", "macos-calendar-eventkit.swift"),
+    );
+    const hasBinary = fs.existsSync(
+      /* turbopackIgnore: true */ path.join(dir, ".cache", "macos-calendar-eventkit"),
+    );
+    if (hasScript || hasBinary) {
+      return dir;
+    }
+  }
+  return startCwd;
+}
+
 function resolvePaths() {
-  const cwd = process.cwd();
+  const projectRoot = resolveEventKitProjectRoot();
   return {
-    swiftScript: path.join(cwd, "scripts", "macos-calendar-eventkit.swift"),
-    cacheDir: path.join(cwd, ".cache"),
-    binaryPath: path.join(cwd, ".cache", "macos-calendar-eventkit"),
+    swiftScript: path.join(projectRoot, "scripts", "macos-calendar-eventkit.swift"),
+    cacheDir: path.join(projectRoot, ".cache"),
+    binaryPath: path.join(projectRoot, ".cache", "macos-calendar-eventkit"),
   };
 }
 
@@ -152,15 +175,21 @@ export function clearMacOsCalendarCache(): void {
 
 async function resolveEventKitRunner(): Promise<{ cmd: string; prefixArgs: string[] }> {
   const { swiftScript, cacheDir, binaryPath } = resolvePaths();
-  if (!fs.existsSync(swiftScript)) {
+  const hasScript = fs.existsSync(/* turbopackIgnore: true */ swiftScript);
+  const hasBinary = fs.existsSync(/* turbopackIgnore: true */ binaryPath);
+
+  if (!hasScript) {
+    if (hasBinary) {
+      return { cmd: binaryPath, prefixArgs: [] };
+    }
     throw new Error("Helper EventKit não encontrado em scripts/macos-calendar-eventkit.swift.");
   }
 
   const isBinaryFresh = (() => {
     try {
-      if (!fs.existsSync(binaryPath)) return false;
-      const binStat = fs.statSync(binaryPath);
-      const srcStat = fs.statSync(swiftScript);
+      if (!hasBinary) return false;
+      const binStat = fs.statSync(/* turbopackIgnore: true */ binaryPath);
+      const srcStat = fs.statSync(/* turbopackIgnore: true */ swiftScript);
       return binStat.mtimeMs >= srcStat.mtimeMs && binStat.size > 0;
     } catch {
       return false;
